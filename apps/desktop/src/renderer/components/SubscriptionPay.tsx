@@ -21,6 +21,7 @@ export function SubscriptionPay({ onPaid, compact }: { onPaid?: (status: License
   const [months, setMonths] = useState<number>(1);
   const [pending, setPending] = useState<PaymentStart | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [paidCode, setPaidCode] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -49,6 +50,7 @@ export function SubscriptionPay({ onPaid, compact }: { onPaid?: (status: License
         if (pollRef.current) { window.clearInterval(pollRef.current); pollRef.current = null; }
         setPending(null);
         setMessage(null);
+        setPaidCode(res.code ?? null);
         toast(res.message, 'ok');
         await refreshLicense();
         await onPaid?.(res.status);
@@ -77,6 +79,7 @@ export function SubscriptionPay({ onPaid, compact }: { onPaid?: (status: License
 
   const start = async () => {
     setMessage(null);
+    setPaidCode(null);
     const res = await run(() => api.rpc('license.startPayment', { months: Number(months) }));
     if (!res) return;
     setPending(res);
@@ -135,6 +138,14 @@ export function SubscriptionPay({ onPaid, compact }: { onPaid?: (status: License
           <Button variant="mint" loading={busy} disabled={price == null} onClick={() => void start()}>
             <CreditCard size={15} /> Pay {price != null ? formatNaira(price) : ''} with Flutterwave
           </Button>
+        </div>
+      )}
+
+      {paidCode && (
+        <div className="banner ok" style={{ textAlign: 'left' }}>
+          <div className="bold small"><CheckCircle2 size={14} /> Payment confirmed by Flutterwave. Your subscription code is saved on this device.</div>
+          <div className="mono small" style={{ wordBreak: 'break-all', margin: '6px 0' }}>{paidCode}</div>
+          <Button size="sm" variant="ghost" onClick={() => { void navigator.clipboard?.writeText(paidCode); toast('Code copied.', 'ok'); }}>Copy code</Button>
         </div>
       )}
 

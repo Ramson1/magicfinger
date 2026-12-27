@@ -107,8 +107,8 @@ sends the last 500 shifts and clock records to a newly found desktop.
 1. Create a Supabase project.
 2. Run `supabase/magicfinger_schema.sql` in the SQL editor (or
    `supabase db push`).
-3. Deploy the Edge Function: `supabase functions deploy renew-license`.
-4. Set secrets: `supabase secrets set LICENSE_PRIVATE_KEY="<pem>"`.
+3. Deploy the Edge Functions: `supabase functions deploy license-plans license-checkout renew-license flutterwave-webhook license-admin`.
+4. Set secrets: `supabase secrets set LICENSE_PRIVATE_KEY="<pem>" LICENSE_DEV_KEY="<long random key>" FLUTTERWAVE_SECRET_KEY="<secret key>" FLUTTERWAVE_WEBHOOK_HASH="<webhook secret hash>"`.
    The matching public key must be embedded in the desktop build
    (`resources/license-public.pem`) or set as `MF_LICENSE_PUBLIC_KEY`.
 5. Create the tenant with
@@ -261,10 +261,10 @@ The phone has no Flutterwave values. Its Pay button calls the desktop app over W
 (`license.startPayment`, `license.plans`, `license.verifyPayment`), and the desktop calls
 Supabase. Link the CLI to the project first (`supabase link --project-ref <ref>` or
 `supabase login`), then deploy from the project root. `supabase/config.toml` sets the
-webhook JWT check to off, so one command deploys all four functions:
+webhook JWT check to off, so one command deploys all five functions:
 
 ```
-supabase functions deploy
+supabase functions deploy license-plans license-checkout renew-license flutterwave-webhook license-admin
 ```
 
 Check that they answer before testing a payment:

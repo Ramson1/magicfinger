@@ -1700,6 +1700,26 @@ export class RpcServer {
       return saved;
     },
 
+    // Developer only: add, edit and remove restaurant subscriptions in the cloud.
+    'license.subscriptions': async () => {
+      if (this.session?.role !== 'dev') throw new Error('Only the developer account can manage subscriptions.');
+      return await this.ctx.getLicense().subscriptions();
+    },
+
+    'license.saveSubscription': async (p: import('../shared/types').SubscriptionInput) => {
+      if (this.session?.role !== 'dev') throw new Error('Only the developer account can manage subscriptions.');
+      const row = await this.ctx.getLicense().saveSubscription(p);
+      audit(this.db, this.actor(), p.id ? 'license.subscription.update' : 'license.subscription.create', 'subscriptions', row.id, `${row.name}, until ${row.expires_at ?? '—'}`);
+      return row;
+    },
+
+    'license.deleteSubscription': async (p: { id: string }) => {
+      if (this.session?.role !== 'dev') throw new Error('Only the developer account can manage subscriptions.');
+      const res = await this.ctx.getLicense().deleteSubscription(p.id);
+      audit(this.db, this.actor(), 'license.subscription.delete', 'subscriptions', p.id, res.message);
+      return res;
+    },
+
     // ---- Settings ----------------------------------------------------------
 
     'settings.get': (): SettingsType => this.visibleSettings(),

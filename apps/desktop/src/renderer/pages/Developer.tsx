@@ -1,11 +1,25 @@
 import { useEffect, useState } from 'react';
-import { Banknote, Cloud, RefreshCw, Save, SquareTerminal, ShieldCheck } from 'lucide-react';
+import { Banknote, Cloud, Layers, Pencil, Plus, RefreshCw, Save, SquareTerminal, ShieldCheck, Trash2 } from 'lucide-react';
 import { formatNaira, PLAN_MONTHS } from '@magicfinger/core';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { fmtDateTime, timeAgo } from '../lib/format';
-import { Button, Card, EmptyState, Field, Input, PageHeader, Pill, Textarea, useAction, useLoad, useToast } from '../components/ui';
-import type { SyncStatus } from '../../shared/types';
+import { Button, Card, EmptyState, Field, Input, PageHeader, Pill, Select, Textarea, useAction, useLoad, useToast } from '../components/ui';
+import type { SubscriptionInput, SubscriptionRow, SyncStatus } from '../../shared/types';
+
+function toDateInput(iso: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function daysLeft(iso: string | null): number | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return Math.ceil((d.getTime() - Date.now()) / 86_400_000);
+}
 
 export default function Developer() {
   const toast = useToast();
@@ -20,6 +34,18 @@ export default function Developer() {
   );
   const [priceNote, setPriceNote] = useState<string | null>(null);
   const [priceBusy, setPriceBusy] = useState(false);
+
+  // Subscriptions (developer CRUD in the cloud)
+  const [subs, setSubs] = useState<SubscriptionRow[] | null>(null);
+  const [subNote, setSubNote] = useState<string | null>(null);
+  const [subBusy, setSubBusy] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [subName, setSubName] = useState('');
+  const [subEmail, setSubEmail] = useState('');
+  const [subMaxDevices, setSubMaxDevices] = useState('5');
+  const [subMonths, setSubMonths] = useState('1');
+  const [subExpiry, setSubExpiry] = useState('');
+  const [subExtend, setSubExtend] = useState('0');
 
   const testSync = async () => {
     const res = await run(() => api.rpc('sync.test'));
@@ -47,7 +73,18 @@ export default function Developer() {
     }
   };
 
-  useEffect(() => { void loadPlans(); }, []);
+  const loadSubs = async () => {
+    try {
+      const list = await api.rpc('license.subscriptions');
+      setSubs(list);
+      setSubNote(null);
+    } catch (e) {
+      setSubs([]);
+      setSubNote(e instanceof Error ? e.message : 'Could not load subscriptions from the cloud.');
+    }
+  };
+
+  useEffect(() => { void loadPlans(); void loadSubs(); }, []);
 
   const savePlans = async () => {
     const clean = pricePlans.map((p) => ({ months: p.months, price_ngn: Number(p.price_ngn) }));
@@ -64,6 +101,72 @@ export default function Developer() {
       toast(e instanceof Error ? e.message : 'Could not save prices.', 'error');
     } finally {
       setPriceBusy(false);
+    }
+  };
+
+  const resetSubForm = () => {
+    setEditingId(null);
+    setSubName('');
+    setSubEmail('');
+    setSubMaxDevices('5');
+    setSubMonths('1');
+    setSubExpiry('');
+    setSubExtend('0');
+  };
+
+  const editSub = (s: SubscriptionRow) => {
+    setEditingId(s.id);
+    setSubName(s.name);
+    setSubEmail(s.admin_email || '');
+    setSubMaxDevices(String(s.max_devices || 5));
+    setSubExpiry(toDateInput(s.expires_at));
+    setSubExtend('0');
+  };
+
+  const saveSub = async () => {
+    if (!subName.trim()) return toast('Enter the restaurant name.', 'error');
+    const input: SubscriptionInput = {
+      id: editingId ?? undefined,
+      name: subName.trim(),
+      admin_email: subEmail.trim(),
+      max_devices: Number(subMaxDevices) || 5,
+    };
+    if (editingId) {
+      if (Number(subExtend) > 0) input.months = Number(subExtend);
+      else if (subExpiry) input.expires_at = new Date(`${subExpiry}T23:59:59`).toISOString();
+    } else {
+      input.months = Number(subMonths) || 1;
+    }
+    setSubBusy(true);
+    try {
+      const saved = await api.rpc('license.saveSubscription', input);
+      toast(
+        editingId
+          ? `Subscription for ${saved.name} updated. Devices get the new code on sync.`
+          : `Subscription for ${saved.name} added. Link devices with tenant id ${saved.id}.`,
+        'ok',
+      );
+      resetSubForm();
+      await loadSubs();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not save the subscription.', 'error');
+    } finally {
+      setSubBusy(false);
+    }
+  };
+
+  const removeSub = async (s: SubscriptionRow) => {
+    if (!window.confirm(`Remove the subscription for ${s.name}? Linked devices lock on the next sync.`)) return;
+    setSubBusy(true);
+    try {
+      const res = await api.rpc('license.deleteSubscription', { id: s.id });
+      toast(res.message, 'ok');
+      if (editingId === s.id) resetSubForm();
+      await loadSubs();
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'Could not remove the subscription.', 'error');
+    } finally {
+      setSubBusy(false);
     }
   };
 
@@ -142,6 +245,87 @@ export default function Developer() {
             <Button variant="edit" loading={priceBusy} onClick={() => void savePlans()}><Save size={15} /> Save prices</Button>
           </div>
           <div className="muted small">Prices live in the cloud (table license_plans). To change them from here, set the same secret in both places: <span className="mono">MF_DEV_KEY</span> in the app .env file and <span className="mono">LICENSE_DEV_KEY</span> in Supabase secrets. The payment service reads the price from the cloud, never from the desktop.</div>
+        </div>
+      </Card>
+
+      <Card>
+        <div className="card-head">
+          <div>
+            <div className="card-title"><Layers size={17} /> Subscriptions</div>
+            <div className="card-sub">Add, edit or remove a restaurant subscription. Each month adds 30 days. If days remain, the new days start at the current expiry date.</div>
+          </div>
+          <Button size="sm" variant="ghost" onClick={() => void loadSubs()}><RefreshCw size={14} /> Reload from cloud</Button>
+        </div>
+        {subNote && <div className="banner info" style={{ marginBottom: 10 }}>Cloud subscriptions not reachable: {subNote}</div>}
+        <div className="form-stack">
+          <div className="grid-2">
+            <Field label="Restaurant name">
+              <Input value={subName} onChange={(e) => setSubName(e.target.value)} placeholder="e.g. Mama Put Kitchen" />
+            </Field>
+            <Field label="Admin email">
+              <Input type="email" value={subEmail} onChange={(e) => setSubEmail(e.target.value)} placeholder="owner@example.com" />
+            </Field>
+            <Field label="Devices">
+              <Input type="number" min={1} step="1" value={subMaxDevices} onChange={(e) => setSubMaxDevices(e.target.value)} />
+            </Field>
+            {editingId ? (
+              <Field label="Expiry date" hint="Use 'Add months' below to extend from the current expiry date instead.">
+                <Input type="date" value={subExpiry} onChange={(e) => setSubExpiry(e.target.value)} />
+              </Field>
+            ) : (
+              <Field label="Period" hint="Each month adds 30 days from today.">
+                <Select value={subMonths} onChange={(e) => setSubMonths(e.target.value)}>
+                  {PLAN_MONTHS.map((m) => <option key={m} value={m}>{m} {m === 1 ? 'month' : 'months'}</option>)}
+                </Select>
+              </Field>
+            )}
+          </div>
+          {editingId && (
+            <div className="form-row">
+              <Field label="Add months from current expiry (optional)" hint="If some days remain, the added days start at the current expiry date.">
+                <Select value={subExtend} onChange={(e) => setSubExtend(e.target.value)}>
+                  <option value="0">Keep the expiry date above</option>
+                  {PLAN_MONTHS.map((m) => <option key={m} value={m}>Add {m} {m === 1 ? 'month' : 'months'} (30 days each)</option>)}
+                </Select>
+              </Field>
+            </div>
+          )}
+          <div className="row wrap">
+            <Button variant={editingId ? 'edit' : 'mint'} loading={subBusy} onClick={() => void saveSub()}>
+              {editingId ? <><Save size={15} /> Save changes</> : <><Plus size={15} /> Add subscription</>}
+            </Button>
+            {editingId && <Button variant="ghost" onClick={resetSubForm}>Cancel edit</Button>}
+          </div>
+          <div className="muted small">Subscriptions live in the cloud tables <span className="mono">magicfinger_tenants</span> and <span className="mono">magicfinger_licenses</span>. The function <span className="mono">license-admin</span> needs <span className="mono">LICENSE_DEV_KEY</span> and <span className="mono">LICENSE_PRIVATE_KEY</span> in Supabase secrets.</div>
+        </div>
+        <div className="table-wrap" style={{ marginTop: 12 }}>
+          <table className="data-table">
+            <thead><tr><th>Restaurant</th><th>Admin email</th><th>Status</th><th>Expires</th><th>Days left</th><th>Devices</th><th>Actions</th></tr></thead>
+            <tbody>
+              {(subs ?? []).map((s) => {
+                const left = daysLeft(s.expires_at);
+                const expired = left != null && left <= 0;
+                return (
+                  <tr key={s.id}>
+                    <td className="strong">{s.name}<div className="muted small mono">{s.id}</div></td>
+                    <td>{s.admin_email || '—'}</td>
+                    <td><Pill tone={expired ? 'danger' : s.status === 'active' ? 'ok' : 'warn'}>{expired ? 'expired' : s.status}</Pill></td>
+                    <td>{s.expires_at ? new Date(s.expires_at).toLocaleDateString() : '—'}</td>
+                    <td>{left == null ? '—' : Math.max(0, left)}</td>
+                    <td>{s.max_devices}</td>
+                    <td>
+                      <div className="row" style={{ gap: 6 }}>
+                        <Button size="sm" variant="edit" onClick={() => editSub(s)}><Pencil size={13} /> Edit</Button>
+                        <Button size="sm" variant="danger" disabled={subBusy} onClick={() => void removeSub(s)}><Trash2 size={13} /> Remove</Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {subs && subs.length === 0 && <tr><td colSpan={7} className="muted">No subscriptions yet. Add one above.</td></tr>}
+              {!subs && <tr><td colSpan={7} className="muted">Loading subscriptions…</td></tr>}
+            </tbody>
+          </table>
         </div>
       </Card>
 

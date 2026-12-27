@@ -15,7 +15,7 @@ import {
   validPlanPrice,
   type Settings,
 } from '@magicfinger/core';
-import type { LicensePlan, PaymentStart, PaymentVerifyResult } from '../shared/types';
+import type { LicensePlan, PaymentStart, PaymentVerifyResult, SubscriptionInput, SubscriptionRow } from '../shared/types';
 import {
   licenseState,
   makeLicensePayload,
@@ -145,13 +145,18 @@ export class LicenseManager {
   // The amount always comes from the cloud price list, never from this device.
   // -------------------------------------------------------------------------
 
-  private cloudConfig(): { url: string; key: string; tenantId: string } {
-    const settings: Settings = getSettings(this.db);
+  private cloudBase(): { url: string; key: string } {
     // Cloud settings live only in the app .env file (apps/desktop/.env).
     const url = (process.env.MF_SUPABASE_URL || '').trim().replace(/\/$/, '');
     const key = (process.env.MF_SUPABASE_ANON_KEY || '').trim();
+    if (!url || !key) throw new Error('Cloud connection needs MF_SUPABASE_URL and MF_SUPABASE_ANON_KEY in the desktop .env file.');
+    return { url, key };
+  }
+
+  private cloudConfig(): { url: string; key: string; tenantId: string } {
+    const settings: Settings = getSettings(this.db);
+    const { url, key } = this.cloudBase();
     const tenantId = (process.env.MF_TENANT_ID || settings.tenant_id || this.status().tenantId || '').trim();
-    if (!url || !key) throw new Error('Online payment needs the cloud project URL and public key. Ask the developer to set MF_SUPABASE_URL and MF_SUPABASE_ANON_KEY in the desktop .env file.');
     if (!tenantId || tenantId.startsWith('trial-')) {
       throw new Error('This trial license is not linked to a restaurant tenant yet. Ask the developer to link it before paying online.');
     }
@@ -196,21 +201,88 @@ export class LicenseManager {
       body: JSON.stringify({ tenant_id: tenantId, tx_ref: ref }),
     });
     const body = (await res.json().catch(() => ({}))) as {
-      paid?: boolean; pending?: boolean; token?: string; expires_at?: string; message?: string; error?: string;
+      paid?: boolean; pending?: boolean; token?: string; code?: string; expires_at?: string; message?: string; error?: string;
     };
     if (res.status === 202 || body.pending) {
       return { paid: false, pending: true, message: body.message || body.error || 'Payment is not confirmed yet.' };
     }
     if (!res.ok) throw new Error(body.error || `Payment verification failed (HTTP ${res.status}).`);
     if (body.paid && body.token) {
+      // Flutterwave confirmed the payment on the server. Save the code in the local license table now.
       const status = this.activate(body.token, actor, 'renewal');
+      const code = body.code || body.token;
       return {
         paid: true,
         status,
-        message: body.message || `Payment confirmed. License extended to ${new Date(status.expiresAt ?? Date.now()).toLocaleDateString()}.`,
+        code,
+        message: body.message || `Payment confirmed. License extended to ${new Date(status.expiresAt ?? Date.now()).toLocaleDateString()}. Your code was saved on this device.`,
       };
     }
     return { paid: false, pending: true, message: body.message || 'Payment is not confirmed yet.' };
+  }
+
+  /** Remove the local license after the developer removes the cloud subscription. */
+  revoke(actor: { id: string | null; name: string }): LicenseStatus {
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM licenses').run();
+      this.db.prepare("DELETE FROM outbox WHERE table_name = 'licenses'").run();
+      audit(this.db, actor, 'license.revoke.sync', 'licenses', null, 'subscription removed by developer');
+    })();
+    const status = this.status();
+    this.emit('license:changed', status);
+    return status;
+  }
+
+  private devKey(): string {
+    const devKey = process.env.MF_DEV_KEY || process.env.LICENSE_DEV_KEY || '';
+    if (!devKey) throw new Error('Set MF_DEV_KEY in the app .env file to manage subscriptions.');
+    return devKey;
+  }
+
+  private async adminCall<T>(body: Record<string, unknown>): Promise<T> {
+    const { url, key } = this.cloudBase();
+    const res = await fetch(`${url}/functions/v1/license-admin`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}`, apikey: key, 'x-dev-key': this.devKey() },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+    if (!res.ok) throw new Error(data.error || `Subscription request failed (HTTP ${res.status}).`);
+    return data;
+  }
+
+  /** Developer only: all restaurant subscriptions in the cloud. */
+  async subscriptions(): Promise<SubscriptionRow[]> {
+    const data = await this.adminCall<{ subscriptions?: SubscriptionRow[] }>({ action: 'list' });
+    return Array.isArray(data.subscriptions) ? data.subscriptions : [];
+  }
+
+  /** Developer only: add a new subscription or edit an existing one. */
+  async saveSubscription(input: SubscriptionInput): Promise<SubscriptionRow> {
+    const name = String(input.name ?? '').trim();
+    if (!name) throw new Error('Enter the restaurant name.');
+    const payload: Record<string, unknown> = { action: input.id ? 'update' : 'create', name };
+    if (input.id) payload.id = input.id;
+    if (input.admin_email !== undefined) payload.admin_email = String(input.admin_email).trim();
+    if (input.max_devices !== undefined) payload.max_devices = Number(input.max_devices);
+    if (input.months !== undefined && input.months !== null) {
+      const m = Number(input.months);
+      if (!isPlanMonths(m)) throw new Error('Choose 1, 3, 6 or 12 months.');
+      payload.months = m;
+    }
+    if (input.expires_at) payload.expires_at = input.expires_at;
+    if (input.status) payload.status = input.status;
+    const data = await this.adminCall<{ subscription: SubscriptionRow; error?: string }>(payload);
+    if (!data.subscription) throw new Error(data.error || 'Subscription was not saved.');
+    return data.subscription;
+  }
+
+  /** Developer only: remove a subscription. Linked devices lock on the next sync. */
+  async deleteSubscription(id: string): Promise<{ removed: boolean; message: string }> {
+    const target = String(id ?? '').trim();
+    if (!target) throw new Error('Subscription id is required.');
+    const data = await this.adminCall<{ removed?: boolean; message?: string }>({ action: 'delete', id: target });
+    return { removed: Boolean(data.removed), message: data.message || 'Subscription removed.' };
   }
 
   /** Developer only: update the cloud price list used to verify every payment. */

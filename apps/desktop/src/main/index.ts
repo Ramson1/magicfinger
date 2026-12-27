@@ -124,6 +124,10 @@ app.whenReady().then(() => {
       emit,
       onLicenseRow: (row) => {
         try {
+          if (row.deleted_at) {
+            licenseManager.revoke({ id: null, name: 'sync' });
+            return;
+          }
           if (typeof row.token === 'string') {
             licenseManager.activate(row.token, { id: null, name: 'sync' }, 'sync');
           }

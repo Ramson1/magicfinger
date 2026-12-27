@@ -12,6 +12,38 @@ export const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 
 export const ALLOWED_MONTHS = [1, 3, 6, 12];
+export const SUBSCRIPTION_DAYS_PER_MONTH = 30;
+const DAY_MS = 86_400_000;
+
+/** Add 30 days per month. Start from the current expiry when it is still in the future. */
+export function extendExpiry(currentExpiresAt: string | null | undefined, now: Date, months: number): Date {
+  const cur = currentExpiresAt ? new Date(currentExpiresAt) : null;
+  const base = cur && !Number.isNaN(cur.getTime()) && cur.getTime() > now.getTime() ? cur : now;
+  return new Date(base.getTime() + months * SUBSCRIPTION_DAYS_PER_MONTH * DAY_MS);
+}
+
+/** Sign a license token (Ed25519) with the server private key. */
+export async function signLicenseToken(privatePem: string, input: {
+  tenantId: string;
+  plan: string;
+  expiresAt: Date;
+  issuedAt?: Date;
+  maxDevices: number;
+}): Promise<string> {
+  const now = input.issuedAt ?? new Date();
+  const payload = {
+    v: 1,
+    sub: input.tenantId,
+    plan: input.plan,
+    iat: Math.floor(now.getTime() / 1000),
+    exp: Math.floor(input.expiresAt.getTime() / 1000),
+    devices: input.maxDevices,
+  };
+  const signingInput = `mfl1.${b64urlText(JSON.stringify(payload))}`;
+  const key = await crypto.subtle.importKey('pkcs8', pemToDer(privatePem), { name: 'Ed25519' }, false, ['sign']);
+  const signature = await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(signingInput));
+  return `${signingInput}.${b64url(new Uint8Array(signature))}`;
+}
 
 export function b64url(bytes: Uint8Array): string {
   let bin = '';
@@ -112,7 +144,7 @@ export async function fulfillFlutterwavePayment(
   if (pay.status === 'paid') {
     const { data: lic } = await admin.from('magicfinger_licenses').select('token, expires_at').eq('id', tenant).maybeSingle();
     if (lic?.token) {
-      return { status: 200, body: { paid: true, already_processed: true, token: lic.token, expires_at: lic.expires_at, message: 'This payment was already confirmed. Your license is active.' } };
+      return { status: 200, body: { paid: true, already_processed: true, token: lic.token, code: lic.token, expires_at: lic.expires_at, message: 'This payment was already confirmed. Your license is active.' } };
     }
     return { status: 200, body: { paid: true, already_processed: true, message: 'This payment was already confirmed.' } };
   }
@@ -172,32 +204,25 @@ export async function fulfillFlutterwavePayment(
   if (!claimed || claimed.length === 0) {
     const { data: lic } = await admin.from('magicfinger_licenses').select('token, expires_at').eq('id', tenant).maybeSingle();
     if (lic?.token) {
-      return { status: 200, body: { paid: true, already_processed: true, token: lic.token, expires_at: lic.expires_at, message: 'Payment already confirmed.' } };
+      return { status: 200, body: { paid: true, already_processed: true, token: lic.token, code: lic.token, expires_at: lic.expires_at, message: 'Payment already confirmed.' } };
     }
     return { status: 409, body: { error: 'This payment is already being processed.' } };
   }
 
-  // Extend from max(now, current expiry) and sign a new license token.
+  // Extend by 30 days per month. If days remain, count from the current expiry date.
   try {
     const { data: current } = await admin.from('magicfinger_licenses').select('*').eq('id', tenant).maybeSingle();
-    const base = current?.expires_at && new Date(current.expires_at) > now ? new Date(current.expires_at) : now;
-    const expires = new Date(base.getTime());
-    expires.setUTCMonth(expires.getUTCMonth() + months);
+    const expires = extendExpiry(current?.expires_at as string | undefined, now, months);
     const { data: tenantRow } = await admin.from('magicfinger_tenants').select('max_devices').eq('id', tenant).maybeSingle();
     const maxDevices = Number(current?.max_devices ?? tenantRow?.max_devices ?? 5);
 
-    const payload = {
-      v: 1,
-      sub: tenant,
+    const token = await signLicenseToken(privatePem, {
+      tenantId: tenant,
       plan: 'monthly',
-      iat: Math.floor(now.getTime() / 1000),
-      exp: Math.floor(expires.getTime() / 1000),
-      devices: maxDevices,
-    };
-    const signingInput = `mfl1.${b64urlText(JSON.stringify(payload))}`;
-    const key = await crypto.subtle.importKey('pkcs8', pemToDer(privatePem), { name: 'Ed25519' }, false, ['sign']);
-    const signature = await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(signingInput));
-    const token = `${signingInput}.${b64url(new Uint8Array(signature))}`;
+      expiresAt: expires,
+      issuedAt: now,
+      maxDevices,
+    });
 
     const { error: uErr } = await admin.from('magicfinger_licenses').upsert(
       {
@@ -219,8 +244,9 @@ export async function fulfillFlutterwavePayment(
       body: {
         paid: true,
         token,
+        code: token,
         expires_at: expires.toISOString(),
-        message: `Payment confirmed. License extended to ${expires.toLocaleDateString('en-GB')}.`,
+        message: `Payment confirmed. License extended to ${expires.toLocaleDateString('en-GB')}. Your code was saved on this device.`,
       },
     };
   } catch (e) {

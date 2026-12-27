@@ -611,7 +611,35 @@ export interface PaymentVerifyResult {
   paid: boolean;
   pending?: boolean;
   status?: import('@magicfinger/core/license').LicenseStatus;
+  /** The signed subscription code. It is saved on this device when the payment is verified. */
+  code?: string;
   message: string;
+}
+
+/** One restaurant subscription in the cloud (developer view). */
+export interface SubscriptionRow {
+  id: string;
+  name: string;
+  admin_email: string;
+  status: string;
+  max_devices: number;
+  plan: string | null;
+  expires_at: string | null;
+  has_license: boolean;
+  created_at?: string;
+}
+
+/** Developer add / edit subscription input. */
+export interface SubscriptionInput {
+  id?: string;
+  name: string;
+  admin_email?: string;
+  /** Add or create this many months (30 days per month). */
+  months?: number;
+  /** Edit: exact expiry date (ISO). */
+  expires_at?: string;
+  max_devices?: number;
+  status?: string;
 }
 
 export interface Bootstrap {

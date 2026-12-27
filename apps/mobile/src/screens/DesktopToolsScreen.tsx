@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Linking, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Alert, Linking, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import { useTheme, type AppTheme } from '../theme';
 import { callDesktop, syncLanNow, type LanStatus } from '../lib/lan';
@@ -1134,6 +1134,7 @@ function LicenseTool(_: ToolProps) {
   const [verifying, setVerifying] = useState(false);
   const [pending, setPending] = useState<Rec | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [paidCode, setPaidCode] = useState('');
   const pendingRef = useRef('');
   pendingRef.current = String(pending?.tx_ref ?? '');
 
@@ -1164,6 +1165,7 @@ function LicenseTool(_: ToolProps) {
         if (!alive) return;
         if (res?.paid) {
           setPending(null);
+          if (res.code) setPaidCode(String(res.code));
           setMessage(String(res.message || 'Payment confirmed. License updated.'));
           await reload();
         }
@@ -1186,6 +1188,7 @@ function LicenseTool(_: ToolProps) {
       const res = await callDesktop<Rec>('license.verifyPayment', { tx_ref: ref });
       if (res?.paid) {
         setPending(null);
+        if (res.code) setPaidCode(String(res.code));
         setMessage(String(res.message || 'Payment confirmed. License updated.'));
         await reload();
       } else {
@@ -1208,6 +1211,14 @@ function LicenseTool(_: ToolProps) {
   return (
     <Body loading={loading} error={error} t={useTheme().theme}>
       {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      {Boolean(paidCode) && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Your subscription code</Text>
+          <Text style={styles.rowMeta}>Flutterwave confirmed the payment. The code is saved on the system automatically.</Text>
+          <Text selectable style={styles.codeText}>{paidCode}</Text>
+          <Btn label="Share code" tone="primary" small onPress={async () => { try { await Share.share({ message: paidCode, title: 'Magic Finger subscription code' }); } catch { /* ignore */ } }} />
+        </View>
+      )}
       <View style={styles.card}>
         <Text style={styles.cardTitle}>License status</Text>
         <Text style={styles.rowTitle}>{String(d.state ?? '—')}</Text>
@@ -1257,14 +1268,90 @@ function LicenseTool(_: ToolProps) {
 // ---------------------------------------------------------------------------
 
 function DeveloperTool({ staff }: ToolProps) {
-  const { styles } = useToolStyles();
+  const { t, styles } = useToolStyles();
   const [sql, setSql] = useState('');
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (staff.role !== 'dev') {
+
+  const [subs, setSubs] = useState<Rec[]>([]);
+  const [subErr, setSubErr] = useState<string | null>(null);
+  const [subMsg, setSubMsg] = useState<string | null>(null);
+  const [subBusy, setSubBusy] = useState(false);
+  const [editingId, setEditingId] = useState('');
+  const [subName, setSubName] = useState('');
+  const [subEmail, setSubEmail] = useState('');
+  const [subDevices, setSubDevices] = useState('5');
+  const [subMonths, setSubMonths] = useState('1');
+  const [subExpiry, setSubExpiry] = useState('');
+  const [subExtend, setSubExtend] = useState('0');
+
+  const isDev = staff.role === 'dev';
+  const loadSubs = useCallback(async () => {
+    if (!isDev) return;
+    setSubErr(null);
+    try {
+      const list = await callDesktop<Rec[]>('license.subscriptions');
+      setSubs(Array.isArray(list) ? list : []);
+    } catch (e) { setSubErr(e instanceof Error ? e.message : 'Could not load subscriptions.'); }
+  }, [isDev]);
+
+  useEffect(() => { void loadSubs(); }, [loadSubs]);
+
+  if (!isDev) {
     return <View style={{ padding: 20 }}><Text style={styles.muted}>Only the developer account can open these tools.</Text></View>;
   }
+
+  const resetSub = () => {
+    setEditingId(''); setSubName(''); setSubEmail(''); setSubDevices('5');
+    setSubMonths('1'); setSubExpiry(''); setSubExtend('0');
+  };
+
+  const editSub = (s: Rec) => {
+    setEditingId(String(s.id));
+    setSubName(String(s.name ?? ''));
+    setSubEmail(String(s.admin_email ?? ''));
+    setSubDevices(String(s.max_devices ?? 5));
+    setSubExpiry(s.expires_at ? String(s.expires_at).slice(0, 10) : '');
+    setSubExtend('0');
+  };
+
+  const saveSub = async () => {
+    if (!subName.trim()) return setSubErr('Enter the restaurant name.');
+    setSubBusy(true); setSubErr(null); setSubMsg(null);
+    try {
+      const input: Rec = { name: subName.trim(), admin_email: subEmail.trim(), max_devices: Number(subDevices) || 5 };
+      if (editingId) {
+        input.id = editingId;
+        if (Number(subExtend) > 0) input.months = Number(subExtend);
+        else if (subExpiry.trim()) input.expires_at = new Date(`${subExpiry.trim()}T23:59:59`).toISOString();
+      } else {
+        input.months = Number(subMonths) || 1;
+      }
+      const saved = await callDesktop<Rec>('license.saveSubscription', input);
+      setSubMsg(editingId ? `Subscription for ${saved.name} updated.` : `Subscription for ${saved.name} added. Tenant id: ${saved.id}`);
+      resetSub();
+      await loadSubs();
+    } catch (e) { setSubErr(e instanceof Error ? e.message : 'Could not save the subscription.'); } finally { setSubBusy(false); }
+  };
+
+  const removeSub = (s: Rec) => {
+    Alert.alert('Remove subscription', `Remove ${String(s.name)}? Linked devices lock on the next sync.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Remove', style: 'destructive', onPress: async () => {
+          setSubBusy(true); setSubErr(null); setSubMsg(null);
+          try {
+            const res = await callDesktop<Rec>('license.deleteSubscription', { id: String(s.id) });
+            setSubMsg(String(res.message ?? 'Subscription removed.'));
+            if (editingId === String(s.id)) resetSub();
+            await loadSubs();
+          } catch (e) { setSubErr(e instanceof Error ? e.message : 'Could not remove the subscription.'); } finally { setSubBusy(false); }
+        },
+      },
+    ]);
+  };
+
   const run = async () => {
     if (!sql.trim()) return setError('Enter a SQL statement.');
     setBusy(true); setError(null);
@@ -1272,7 +1359,48 @@ function DeveloperTool({ staff }: ToolProps) {
     catch (e) { setError(e instanceof Error ? e.message : 'Statement failed.'); } finally { setBusy(false); }
   };
   return (
-    <Body loading={false} error={error} t={useTheme().theme}>
+    <Body loading={false} error={error} t={t}>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Subscriptions</Text>
+        <Text style={styles.rowMeta}>Add, edit or remove a restaurant subscription. Each month adds 30 days. If days remain, the days start at the current expiry date.</Text>
+        {subMsg && <View style={styles.okBox}><Text style={styles.okText}>{subMsg}</Text></View>}
+        {subErr && <Text style={[styles.rowMeta, { color: t.danger }]}>{subErr}</Text>}
+        <Field label="Restaurant name" value={subName} onChange={setSubName} />
+        <Field label="Admin email" value={subEmail} onChange={setSubEmail} />
+        <View style={styles.twoCols}>
+          <View style={{ flex: 1 }}><Field label="Devices" value={subDevices} onChange={setSubDevices} keyboard="numeric" /></View>
+          {editingId ? (
+            <View style={{ flex: 1 }}><Field label="Expiry (YYYY-MM-DD)" value={subExpiry} onChange={setSubExpiry} /></View>
+          ) : (
+            <View style={{ flex: 1 }}><Field label="Months (1, 3, 6, 12)" value={subMonths} onChange={setSubMonths} keyboard="numeric" /></View>
+          )}
+        </View>
+        {editingId && (
+          <Field label="Add months from current expiry (optional: 1, 3, 6, 12)" value={subExtend === '0' ? '' : subExtend} onChange={(v) => setSubExtend(v.replace(/\D/g, '') || '0')} keyboard="numeric" />
+        )}
+        <View style={styles.rowBtns}>
+          <Btn label={editingId ? 'Save changes' : 'Add subscription'} tone={editingId ? 'primary' : 'success'} small busy={subBusy} onPress={() => void saveSub()} />
+          {Boolean(editingId) && <Btn label="Cancel edit" tone="ghost" small busy={subBusy} onPress={resetSub} />}
+        </View>
+      </View>
+      <View style={styles.card}>
+        <View style={styles.lineRow}>
+          <Text style={styles.cardTitle}>All subscriptions · {subs.length}</Text>
+          <Btn label="Reload" tone="ghost" small onPress={() => void loadSubs()} />
+        </View>
+        {subs.length === 0 && <Text style={styles.muted}>No subscriptions yet.</Text>}
+        {subs.map((s) => (
+          <View key={String(s.id)} style={{ paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.inputBorder }}>
+            <Text style={styles.rowTitle}>{String(s.name)}</Text>
+            <Text style={styles.rowMeta}>{String(s.admin_email || 'no email')} · {s.expires_at ? when(s.expires_at) : 'no expiry'} · {String(s.status)} · {String(s.max_devices)} devices</Text>
+            <Text style={styles.rowMeta}>Tenant: {String(s.id)}</Text>
+            <View style={styles.rowBtns}>
+              <Btn label="Edit" tone="primary" small onPress={() => editSub(s)} />
+              <Btn label="Remove" tone="danger" small busy={subBusy} onPress={() => removeSub(s)} />
+            </View>
+          </View>
+        ))}
+      </View>
       <View style={styles.card}>
         <Text style={styles.cardTitle}>SQL console (desktop database)</Text>
         <Text style={styles.rowMeta}>Read or change any table on the admin computer. Developer actions are hidden from the audit log.</Text>

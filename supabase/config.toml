@@ -15,6 +15,11 @@ verify_jwt = true
 enabled = true
 verify_jwt = true
 
+# Developer only: list, add, edit and remove subscriptions.
+[functions.license-admin]
+enabled = true
+verify_jwt = true
+
 # Flutterwave calls this URL directly. It has no Supabase login, so JWT check is off.
 # The function checks the verif-hash header instead.
 [functions.flutterwave-webhook]

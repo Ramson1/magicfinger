@@ -5,7 +5,7 @@ import type {
   CheckoutResult, ClockRecordRow, CustomerDetail, CustomerInput, CustomerRow, DashboardSummary, DeviceRow, ExpenseInput, ExpenseRow,
   HeldOrderInput, HeldOrderRow, InventoryItemInput, InventoryItemRow, InventoryListResult, KotRow, KotStatus, LanMobileInfo, LicensePlan, LoginProfile,
   PaymentStart, PaymentVerifyResult, ProductInput, ProductRow, ProductStock, RecipeRow, ReportKind, ReportResult, SaleDetail, SaleRow,
-  SaleWithMeta,   SessionUser, ShiftAssignResult, ShiftBoard, ShiftCloseResult, ShiftPreset, ShiftRow, StaffInput, StaffRow, StaffShiftRow, StockMovementRow, TableRow, TopCustomer,
+  SaleWithMeta,   SessionUser, ShiftAssignResult, ShiftBoard, ShiftCloseResult, ShiftPreset, ShiftRow, StaffInput, StaffRow, StaffShiftRow, StockMovementRow, SubscriptionInput, SubscriptionRow, TableRow, TopCustomer,
 } from './types';
 
 export type { CartLineInput };
@@ -125,6 +125,9 @@ export interface RpcContract {
   'license.startPayment': Method<{ months: number }, PaymentStart>;
   'license.verifyPayment': Method<{ tx_ref: string }, PaymentVerifyResult>;
   'license.savePlans': Method<{ plans: LicensePlan[] }, LicensePlan[]>;
+  'license.subscriptions': Method<undefined, SubscriptionRow[]>;
+  'license.saveSubscription': Method<SubscriptionInput, SubscriptionRow>;
+  'license.deleteSubscription': Method<{ id: string }, { removed: boolean; message: string }>;
 
   'settings.get': Method<undefined, import('@magicfinger/core').Settings>;
   'settings.save': Method<Record<string, unknown>, import('@magicfinger/core').Settings>;
@@ -149,5 +152,6 @@ export const RPC_METHODS: RpcMethod[] = [
   'sync.status', 'sync.now', 'sync.test', 'audit.list',
   'backup.create', 'backup.export', 'backup.restorePick', 'backup.restorePath', 'backup.list', 'transfer.export', 'transfer.importPick', 'dev.sql', 'license.status',
   'license.activate', 'license.plans', 'license.startPayment', 'license.verifyPayment', 'license.savePlans',
+  'license.subscriptions', 'license.saveSubscription', 'license.deleteSubscription',
   'settings.get', 'settings.save',
 ];
