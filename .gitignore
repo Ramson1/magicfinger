@@ -13,3 +13,6 @@ keys/*.pem
 !keys/dev/*.pem
 .env
 .env.*
+!.env.example
+
+supabase/.temp/

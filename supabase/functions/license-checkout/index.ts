@@ -11,8 +11,18 @@
 
 import { CORS, json, adminClient, ALLOWED_MONTHS } from '../_shared/license.ts';
 
+const donePage = () => new Response(
+  `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Magic Finger payment</title>
+  <style>body{font-family:system-ui,sans-serif;background:#f3ede4;color:#2b2118;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px}div{max-width:420px;text-align:center;background:#fff;border-radius:24px;padding:32px;box-shadow:0 12px 40px rgba(0,0,0,.08)}h1{font-size:22px;margin:0 0 10px}p{color:#6b5d50;line-height:1.5;margin:0}</style></head>
+  <body><div><h1>Payment page finished</h1><p>Go back to the Magic Finger app. The app checks the payment with Flutterwave and unlocks your license by itself when the money is confirmed. You can close this tab.</p></div></body></html>`,
+  { headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+);
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS });
+  // Flutterwave sends the customer here after payment (default redirect page).
+  if (req.method === 'GET') return donePage();
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
 
   try {
@@ -59,12 +69,20 @@ Deno.serve(async (req: Request) => {
       .single();
     if (insErr) throw insErr;
 
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(tenant.admin_email ?? '').trim());
+    const supabaseUrl = (Deno.env.get('SUPABASE_URL') ?? '').replace(/\/$/, '');
+    const configuredRedirect = (Deno.env.get('FLUTTERWAVE_REDIRECT_URL') ?? '').trim();
+    const redirectUrl = /^https?:\/\//.test(configuredRedirect)
+      ? configuredRedirect
+      : `${supabaseUrl}/functions/v1/license-checkout`;
+
     const payload: Record<string, unknown> = {
       tx_ref: txRef,
       amount,
       currency: 'NGN',
+      redirect_url: redirectUrl,
       customer: {
-        email: tenant.admin_email || 'billing@magicfinger.app',
+        email: emailOk ? String(tenant.admin_email).trim() : 'billing@magicfinger.app',
         name: tenant.name || 'Magic Finger Restaurant',
       },
       customizations: {
@@ -73,8 +91,6 @@ Deno.serve(async (req: Request) => {
       },
       meta: { tenant_id: tenantId, months, tx_ref: txRef },
     };
-    const redirectUrl = Deno.env.get('FLUTTERWAVE_REDIRECT_URL');
-    if (redirectUrl) payload.redirect_url = redirectUrl;
 
     const flwRes = await fetch('https://api.flutterwave.com/v3/payments', {
       method: 'POST',
@@ -84,7 +100,8 @@ Deno.serve(async (req: Request) => {
     const flwBody = (await flwRes.json().catch(() => ({}))) as { status?: string; message?: string; data?: { link?: string } };
     if (!flwRes.ok || flwBody.status !== 'success' || !flwBody.data?.link) {
       await admin.from('magicfinger_license_payments').update({ status: 'failed', updated_at: new Date().toISOString() }).eq('id', payment.id);
-      return json({ error: flwBody.message || 'Flutterwave could not start the payment.' }, 502);
+      const detail = flwBody.message ? `${flwBody.message} (HTTP ${flwRes.status})` : `Flutterwave could not start the payment (HTTP ${flwRes.status}).`;
+      return json({ error: detail }, 502);
     }
 
     return json({ tx_ref: txRef, amount, currency: 'NGN', link: flwBody.data.link });

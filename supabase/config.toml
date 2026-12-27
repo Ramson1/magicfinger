@@ -1,0 +1,22 @@
+project_id = "lsgjoqcgeuenjvnyjprm"
+
+# License prices: public GET, developer POST with x-dev-key.
+[functions.license-plans]
+enabled = true
+verify_jwt = true
+
+# Create a Flutterwave checkout link. The desktop calls it with the anon key.
+[functions.license-checkout]
+enabled = true
+verify_jwt = true
+
+# Verify a Flutterwave payment and extend the license.
+[functions.renew-license]
+enabled = true
+verify_jwt = true
+
+# Flutterwave calls this URL directly. It has no Supabase login, so JWT check is off.
+# The function checks the verif-hash header instead.
+[functions.flutterwave-webhook]
+enabled = true
+verify_jwt = false

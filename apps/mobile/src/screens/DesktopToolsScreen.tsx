@@ -4,7 +4,7 @@
  * computer over the restaurant Wi-Fi through the same RPC checks the desktop app uses, so
  * permissions, license checks and the database stay the same.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Linking, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View,
 } from 'react-native';
@@ -1124,26 +1124,87 @@ function SettingsTool(_: ToolProps) {
 // ---------------------------------------------------------------------------
 
 function LicenseTool(_: ToolProps) {
-  const { styles } = useToolStyles();
+  const { t, styles } = useToolStyles();
   const { data, loading, error, reload, setError } = useLoad<Rec>(() => callDesktop('license.status'));
+  const [plans, setPlans] = useState<Rec[]>([]);
+  const [planError, setPlanError] = useState<string | null>(null);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const [payBusy, setPayBusy] = useState<number | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [pending, setPending] = useState<Rec | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const pendingRef = useRef('');
+  pendingRef.current = String(pending?.tx_ref ?? '');
+
+  const loadPlans = useCallback(async () => {
+    try {
+      const list = await callDesktop<Rec[]>('license.plans');
+      setPlans(Array.isArray(list) ? list : []);
+      setPlanError(null);
+    } catch (e) {
+      setPlans([]);
+      setPlanError(e instanceof Error ? e.message : 'Could not load subscription prices.');
+    }
+  }, []);
+
+  useEffect(() => { void loadPlans(); }, [loadPlans]);
+
+  // Check the payment every 5 seconds while a Flutterwave page is open.
+  useEffect(() => {
+    if (!pending?.tx_ref) return;
+    let alive = true;
+    let tries = 0;
+    const timer = setInterval(async () => {
+      tries += 1;
+      const ref = pendingRef.current;
+      if (!alive || !ref || tries > 120) { clearInterval(timer); return; }
+      try {
+        const res = await callDesktop<Rec>('license.verifyPayment', { tx_ref: ref });
+        if (!alive) return;
+        if (res?.paid) {
+          setPending(null);
+          setMessage(String(res.message || 'Payment confirmed. License updated.'));
+          await reload();
+        }
+      } catch { /* keep checking; Verify payment now also works */ }
+    }, 5000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [pending?.tx_ref, reload]);
+
   const activate = async () => {
     if (!code.trim()) return setError('Enter the renewal code.');
     setBusy(true); setError(null);
     try { await callDesktop('license.activate', { code: code.trim() }); setCode(''); setMessage('License updated.'); await reload(); void syncLanNow(); }
     catch (e) { setError(e instanceof Error ? e.message : 'Could not activate the code.'); } finally { setBusy(false); }
   };
+  const verify = async () => {
+    const ref = String(pending?.tx_ref ?? '');
+    if (!ref) return;
+    setVerifying(true); setError(null);
+    try {
+      const res = await callDesktop<Rec>('license.verifyPayment', { tx_ref: ref });
+      if (res?.paid) {
+        setPending(null);
+        setMessage(String(res.message || 'Payment confirmed. License updated.'));
+        await reload();
+      } else {
+        setMessage(String(res?.message || 'Payment is not confirmed yet. Finish it on the Flutterwave page.'));
+      }
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not verify the payment.'); }
+    finally { setVerifying(false); }
+  };
   const pay = async (months: number) => {
-    setBusy(true); setError(null); setMessage(null);
+    setPayBusy(months); setError(null); setMessage(null);
     try {
       const res = await callDesktop<Rec>('license.startPayment', { months });
+      setPending(res);
       if (res?.link) await Linking.openURL(String(res.link));
-      setMessage(`Payment page opened. After you pay, verify the payment with reference ${res.tx_ref ?? ''} in the desktop app or here.`);
-    } catch (e) { setError(e instanceof Error ? e.message : 'Could not start payment.'); } finally { setBusy(false); }
+      setMessage(`Payment page opened. Pay ${money(res?.amount ?? 0)}, then come back. This page checks the payment every 5 seconds.`);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not start payment.'); } finally { setPayBusy(null); }
   };
   const d = data ?? {};
+  const sortedPlans = [...plans].sort((a, b) => Number(a.months) - Number(b.months));
   return (
     <Body loading={loading} error={error} t={useTheme().theme}>
       {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
@@ -1158,17 +1219,35 @@ function LicenseTool(_: ToolProps) {
         <Field label="Renewal code" value={code} onChange={setCode} placeholder="mfl1…" />
         <Btn label="Activate code" tone="success" busy={busy} onPress={() => void activate()} />
       </View>
-      {Array.isArray(d.plans) && d.plans.length > 0 && (
+      {pending && (
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>Renew online</Text>
-          {(d.plans as Rec[]).map((p) => (
-            <View key={String(p.months)} style={styles.lineRow}>
-              <Text style={styles.rowTitle}>{p.months} month{p.months === 1 ? '' : 's'} · {money(p.price_ngn)}</Text>
-              <Btn label="Pay" tone="primary" small busy={busy} onPress={() => void pay(Number(p.months))} />
-            </View>
-          ))}
+          <Text style={styles.cardTitle}>Payment started · {money(pending.amount)}</Text>
+          <Text style={styles.rowMeta}>Reference: {String(pending.tx_ref ?? '')}</Text>
+          <Text style={styles.rowMeta}>Finish the payment on the Flutterwave page. The license updates only after Flutterwave confirms the money.</Text>
+          <View style={styles.rowBtns}>
+            <Btn label="Open payment page" tone="primary" small onPress={() => { if (pending.link) void Linking.openURL(String(pending.link)); }} />
+            <Btn label="Verify payment now" tone="success" small busy={verifying} onPress={() => void verify()} />
+          </View>
         </View>
       )}
+      <View style={styles.card}>
+        <View style={styles.lineRow}>
+          <Text style={styles.cardTitle}>Renew online with Flutterwave</Text>
+          <Btn label="Reload prices" tone="ghost" small onPress={() => void loadPlans()} />
+        </View>
+        {planError && (
+          <Text style={[styles.rowMeta, { color: t.danger }]}>{planError}</Text>
+        )}
+        {!planError && sortedPlans.length === 0 && (
+          <Text style={styles.rowMeta}>No subscription price is set yet. Ask the developer to set the price.</Text>
+        )}
+        {sortedPlans.map((p) => (
+          <View key={String(p.months)} style={styles.lineRow}>
+            <Text style={styles.rowTitle}>{p.months} month{p.months === 1 ? '' : 's'} · {money(p.price_ngn)}</Text>
+            <Btn label="Pay" tone="primary" small busy={payBusy === Number(p.months)} onPress={() => void pay(Number(p.months))} />
+          </View>
+        ))}
+      </View>
     </Body>
   );
 }

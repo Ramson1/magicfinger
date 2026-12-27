@@ -23,10 +23,10 @@ export function b64urlText(text: string): string {
   return b64url(new TextEncoder().encode(text));
 }
 
-export function pemToDer(pem: string): Uint8Array {
+export function pemToDer(pem: string): Uint8Array<ArrayBuffer> {
   const clean = pem.replace(/\\n/g, '\n').replace(/-----BEGIN [^-]+-----/g, '').replace(/-----END [^-]+-----/g, '').replace(/\s+/g, '');
   const bin = atob(clean);
-  const out = new Uint8Array(bin.length);
+  const out = new Uint8Array(new ArrayBuffer(bin.length));
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
@@ -39,8 +39,31 @@ export function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/** Service-role key. Supports both the legacy name and the newer Supabase secret key names. */
+function serviceRoleKey(): string {
+  const legacy = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  if (legacy) return legacy;
+  const single = Deno.env.get('SUPABASE_SECRET_KEY');
+  if (single) return single;
+  const raw = Deno.env.get('SUPABASE_SECRET_KEYS') ?? '';
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const values = Object.values(parsed as Record<string, unknown>);
+      for (const v of values) {
+        if (typeof v === 'string' && v) return v;
+        if (v && typeof v === 'object' && typeof (v as { key?: unknown }).key === 'string') return String((v as { key: string }).key);
+      }
+    }
+  } catch { /* fall through */ }
+  return '';
+}
+
 export function adminClient(): SupabaseClient {
-  return createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
+  const url = Deno.env.get('SUPABASE_URL') ?? '';
+  const key = serviceRoleKey();
+  if (!url || !key) throw new Error('Server is missing SUPABASE_URL or the Supabase service role key.');
+  return createClient(url, key);
 }
 
 /** Active subscription prices from the developer-controlled price list. */
@@ -102,7 +125,12 @@ export async function fulfillFlutterwavePayment(
   });
   const flwBody = (await flwRes.json().catch(() => ({}))) as { status?: string; message?: string; data?: Record<string, unknown> };
   if (!flwRes.ok || flwBody.status !== 'success' || !flwBody.data) {
-    return { status: 502, body: { error: flwBody.message || 'Could not verify the payment with Flutterwave.' } };
+    const msg = String(flwBody.message ?? '');
+    // Flutterwave has no record of the reference until the customer finishes the page.
+    if (!flwRes.ok && /not found|no transaction|does not exist/i.test(msg)) {
+      return { status: 202, body: { paid: false, pending: true, message: 'Payment is not confirmed yet. Finish it on the Flutterwave page.' } };
+    }
+    return { status: 502, body: { error: msg || `Could not verify the payment with Flutterwave (HTTP ${flwRes.status}).` } };
   }
   const data = flwBody.data;
   const txStatus = String(data.status ?? '').toLowerCase();
@@ -150,48 +178,57 @@ export async function fulfillFlutterwavePayment(
   }
 
   // Extend from max(now, current expiry) and sign a new license token.
-  const { data: current } = await admin.from('magicfinger_licenses').select('*').eq('id', tenant).maybeSingle();
-  const base = current?.expires_at && new Date(current.expires_at) > now ? new Date(current.expires_at) : now;
-  const expires = new Date(base.getTime());
-  expires.setUTCMonth(expires.getUTCMonth() + months);
-  const { data: tenantRow } = await admin.from('magicfinger_tenants').select('max_devices').eq('id', tenant).maybeSingle();
-  const maxDevices = Number(current?.max_devices ?? tenantRow?.max_devices ?? 5);
+  try {
+    const { data: current } = await admin.from('magicfinger_licenses').select('*').eq('id', tenant).maybeSingle();
+    const base = current?.expires_at && new Date(current.expires_at) > now ? new Date(current.expires_at) : now;
+    const expires = new Date(base.getTime());
+    expires.setUTCMonth(expires.getUTCMonth() + months);
+    const { data: tenantRow } = await admin.from('magicfinger_tenants').select('max_devices').eq('id', tenant).maybeSingle();
+    const maxDevices = Number(current?.max_devices ?? tenantRow?.max_devices ?? 5);
 
-  const payload = {
-    v: 1,
-    sub: tenant,
-    plan: 'monthly',
-    iat: Math.floor(now.getTime() / 1000),
-    exp: Math.floor(expires.getTime() / 1000),
-    devices: maxDevices,
-  };
-  const signingInput = `mfl1.${b64urlText(JSON.stringify(payload))}`;
-  const key = await crypto.subtle.importKey('pkcs8', pemToDer(privatePem), { name: 'Ed25519' }, false, ['sign']);
-  const signature = await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(signingInput));
-  const token = `${signingInput}.${b64url(new Uint8Array(signature))}`;
-
-  const { error: uErr } = await admin.from('magicfinger_licenses').upsert(
-    {
-      id: tenant,
-      tenant_id: tenant,
+    const payload = {
+      v: 1,
+      sub: tenant,
       plan: 'monthly',
-      expires_at: expires.toISOString(),
-      token,
-      max_devices: maxDevices,
-      updated_at: now.toISOString(),
-      deleted_at: null,
-    },
-    { onConflict: 'id' },
-  );
-  if (uErr) throw uErr;
+      iat: Math.floor(now.getTime() / 1000),
+      exp: Math.floor(expires.getTime() / 1000),
+      devices: maxDevices,
+    };
+    const signingInput = `mfl1.${b64urlText(JSON.stringify(payload))}`;
+    const key = await crypto.subtle.importKey('pkcs8', pemToDer(privatePem), { name: 'Ed25519' }, false, ['sign']);
+    const signature = await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(signingInput));
+    const token = `${signingInput}.${b64url(new Uint8Array(signature))}`;
 
-  return {
-    status: 200,
-    body: {
-      paid: true,
-      token,
-      expires_at: expires.toISOString(),
-      message: `Payment confirmed. License extended to ${expires.toLocaleDateString('en-GB')}.`,
-    },
-  };
+    const { error: uErr } = await admin.from('magicfinger_licenses').upsert(
+      {
+        id: tenant,
+        tenant_id: tenant,
+        plan: 'monthly',
+        expires_at: expires.toISOString(),
+        token,
+        max_devices: maxDevices,
+        updated_at: now.toISOString(),
+        deleted_at: null,
+      },
+      { onConflict: 'id' },
+    );
+    if (uErr) throw uErr;
+
+    return {
+      status: 200,
+      body: {
+        paid: true,
+        token,
+        expires_at: expires.toISOString(),
+        message: `Payment confirmed. License extended to ${expires.toLocaleDateString('en-GB')}.`,
+      },
+    };
+  } catch (e) {
+    // Put the payment back to pending so a retry can finish it. Never keep it paid without a license.
+    await admin
+      .from('magicfinger_license_payments')
+      .update({ status: 'pending', flutterwave_tx_id: null, paid_at: null, updated_at: new Date().toISOString() })
+      .eq('id', pay.id);
+    throw e;
+  }
 }

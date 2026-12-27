@@ -226,14 +226,57 @@ Secrets to set in Supabase:
 - `LICENSE_PRIVATE_KEY` — existing Ed25519 license signing key.
 - Optional: `FLUTTERWAVE_REDIRECT_URL` — page to show after payment (not required).
 
-Deploy after running migrations 0001, 0002 and 0003:
+App `.env` files (copy both `.env.example` files):
+
+`apps/desktop/.env`
 
 ```
-supabase functions deploy license-plans
-supabase functions deploy license-checkout
-supabase functions deploy renew-license
-supabase functions deploy flutterwave-webhook --no-verify-jwt
+MF_SUPABASE_URL=https://<project>.supabase.co
+MF_SUPABASE_ANON_KEY=<anon public key>
+MF_TENANT_ID=<tenant uuid>
+MF_DEV_PASSWORD=<hidden developer login password>
+MF_DEV_KEY=<same value as LICENSE_DEV_KEY in Supabase secrets>
 ```
+
+`apps/mobile/.env`
+
+```
+EXPO_PUBLIC_SUPABASE_URL=https://<project>.supabase.co
+EXPO_PUBLIC_SUPABASE_ANON_KEY=<anon public key>
+EXPO_PUBLIC_TENANT_ID=<tenant uuid>
+EXPO_PUBLIC_DEV_PASSWORD=<hidden developer login password>
+EXPO_PUBLIC_DEV_KEY=<same value as LICENSE_DEV_KEY in Supabase secrets>
+```
+
+Flutterwave keys are never in the app `.env` files. They are Supabase secrets only:
+
+```
+supabase secrets set FLUTTERWAVE_SECRET_KEY=<secret key> \
+  FLUTTERWAVE_WEBHOOK_HASH=<webhook secret hash> \
+  LICENSE_DEV_KEY=<long random key> \
+  LICENSE_PRIVATE_KEY="$(cat keys/license-private.pem)"
+```
+
+The phone has no Flutterwave values. Its Pay button calls the desktop app over Wi-Fi
+(`license.startPayment`, `license.plans`, `license.verifyPayment`), and the desktop calls
+Supabase. Link the CLI to the project first (`supabase link --project-ref <ref>` or
+`supabase login`), then deploy from the project root. `supabase/config.toml` sets the
+webhook JWT check to off, so one command deploys all four functions:
+
+```
+supabase functions deploy
+```
+
+Check that they answer before testing a payment:
+
+```
+curl -s https://<project>.supabase.co/functions/v1/license-plans \
+  -H "Authorization: Bearer <anon key>" -H "apikey: <anon key>"
+```
+
+It must return `{"plans":[...]}`, not 404. Also run the latest schema SQL so
+`magicfinger_settings` exists, and check that `magicfinger_license_plans` has prices
+(1, 3, 6 and 12 months).
 
 In the Flutterwave dashboard, set the webhook URL to
 `https://<project>.supabase.co/functions/v1/flutterwave-webhook` and use the same value
