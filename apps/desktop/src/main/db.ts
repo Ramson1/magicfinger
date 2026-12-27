@@ -5,6 +5,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import {
   DEFAULT_SETTINGS,
   genId,
+  isSyncedSettingKey,
   nowIso,
   type Settings,
   type Role,
@@ -209,6 +210,14 @@ const MIGRATIONS: string[] = [
   INSERT OR IGNORE INTO outbox(table_name, row_id, created_at)
   SELECT 'stock_movements', 'open-' || i.id, i.updated_at FROM inventory_items i;
   `,
+  // 8: settings sync like other tables. The row id is the setting key. Existing values are
+  // queued so they reach the cloud and Wi-Fi peers after the update.
+  `
+  ALTER TABLE settings RENAME COLUMN key TO id;
+  INSERT OR IGNORE INTO outbox(table_name, row_id, created_at)
+  SELECT 'settings', id, updated_at FROM settings
+  WHERE id NOT IN ('sync_url','sync_anon_key','sync_enabled','tenant_id','device_id','device_name','license_public_key','trial_seeded');
+  `,
 ];
 
 function migrate(db: Db): void {
@@ -250,14 +259,14 @@ export function openDb(path: string): Db {
 // ---------------------------------------------------------------------------
 
 export function getSettings(db: Db): Settings {
-  const rows = db.prepare('SELECT key, value FROM settings').all() as Array<{ key: string; value: string }>;
+  const rows = db.prepare('SELECT id, value FROM settings').all() as Array<{ id: string; value: string }>;
   const out: Record<string, unknown> = { ...DEFAULT_SETTINGS };
   for (const row of rows) {
-    if (!(row.key in DEFAULT_SETTINGS)) continue;
+    if (!(row.id in DEFAULT_SETTINGS)) continue;
     try {
       const parsed = JSON.parse(row.value);
-      const def = (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[row.key];
-      out[row.key] =
+      const def = (DEFAULT_SETTINGS as unknown as Record<string, unknown>)[row.id];
+      out[row.id] =
         typeof def === 'number' ? Number(parsed) : typeof def === 'boolean' ? Boolean(parsed) : String(parsed ?? '');
     } catch {
       /* ignore malformed setting */
@@ -269,21 +278,27 @@ export function getSettings(db: Db): Settings {
 export function saveSettings(db: Db, partial: Record<string, unknown>): Settings {
   const now = nowIso();
   const stmt = db.prepare(
-    'INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+    'INSERT INTO settings(id, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
   );
+  const synced: string[] = [];
   db.transaction(() => {
     for (const [key, value] of Object.entries(partial)) {
       if (!(key in DEFAULT_SETTINGS)) continue;
       stmt.run(key, JSON.stringify(value), now);
+      if (isSyncedSettingKey(key)) synced.push(key);
     }
+    for (const key of synced) outbox(db, 'settings', key);
   })();
   return getSettings(db);
 }
 
-function seedSettingIfMissing(db: Db, key: string, value: unknown): void {
-  const exists = db.prepare('SELECT 1 FROM settings WHERE key = ?').get(key);
+/** Default values on a new device are dated 1970, so a saved cloud value always wins on first sync. */
+const DEFAULT_SEED_STAMP = '1970-01-01T00:00:00.000Z';
+
+function seedSettingIfMissing(db: Db, key: string, value: unknown, stamp?: string): void {
+  const exists = db.prepare('SELECT 1 FROM settings WHERE id = ?').get(key);
   if (!exists) {
-    db.prepare('INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?)').run(key, JSON.stringify(value), nowIso());
+    db.prepare('INSERT INTO settings(id, value, updated_at) VALUES (?, ?, ?)').run(key, JSON.stringify(value), stamp ?? nowIso());
   }
 }
 
@@ -342,8 +357,10 @@ export function seedDb(db: Db, opts: SeedOptions = {}): void {
   seedSettingIfMissing(db, 'device_name', opts.deviceName || 'Admin Desktop');
   seedSettingIfMissing(db, 'tenant_id', '');
   seedSettingIfMissing(db, 'license_public_key', '');
-  // store defaults for all settings keys
-  for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) seedSettingIfMissing(db, k, v);
+  // store defaults for all settings keys (synced defaults use an old stamp so cloud values win)
+  for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
+    seedSettingIfMissing(db, k, v, isSyncedSettingKey(k) ? DEFAULT_SEED_STAMP : undefined);
+  }
 
   const userCount = (db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c;
   if (userCount > 0) return;

@@ -13,7 +13,7 @@ import { areasForRole, can, isPlanMonths, normalizeArea, permissionsFor, priceFo
 import { getSettings, openDb, seedDb, type Db } from '../apps/desktop/src/main/db';
 import { LicenseManager } from '../apps/desktop/src/main/license';
 import { RpcServer, type RpcContext } from '../apps/desktop/src/main/rpc';
-import { applyRemoteClockRecord, applyRemoteInventoryItem, applyRemoteKot, applyRemoteMovement, applyRemoteStaffShift, mobileSync, parseMobileSyncRequest, parseRemoteClockRecord, parseRemoteInventoryItem, parseRemoteKot, parseRemoteMovement, parseRemoteStaffShift } from '../apps/desktop/src/main/lan-chat';
+import { applyRemoteClockRecord, applyRemoteInventoryItem, applyRemoteKot, applyRemoteMovement, applyRemoteSetting, applyRemoteStaffShift, mobileSync, parseMobileSyncRequest, parseRemoteClockRecord, parseRemoteInventoryItem, parseRemoteKot, parseRemoteMovement, parseRemoteSetting, parseRemoteStaffShift } from '../apps/desktop/src/main/lan-chat';
 import type { SyncWorker } from '../apps/desktop/src/main/sync';
 import { makeLicensePayload, signLicenseToken } from '@magicfinger/core/license';
 import { DEV_LICENSE_PRIVATE_KEY } from '@magicfinger/core';
@@ -95,6 +95,7 @@ async function main(): Promise<void> {
       publishInventoryMovement: (row) => { publishedMovements.push({ id: row.id, item_id: row.item_id, type: row.type }); },
       publishShift: () => {},
       publishClockRecord: () => {},
+      publishSettings: () => {},
       info: () => ({ port: 47812, addresses: ['192.168.1.20'] }),
     }),
     emit: () => {},
@@ -500,6 +501,8 @@ async function main(): Promise<void> {
     check('formatNaira formats', formatNaira(12345.5) === '₦12,345.50', formatNaira(12345.5));
     eq('settings saved for cashback rate', (await rpc.call('settings.save', { cashback_rate: 10 })).cashback_rate, 10);
     await expectError('invalid VAT rate is rejected', () => rpc.call('settings.save', { vat_rate: 999 }), 'vat');
+    check('saved settings are queued for sync', SYNCED_TABLES.includes('settings') && (ctx.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE table_name = 'settings' AND row_id = 'cashback_rate'").get() as { n: number }).n === 1);
+    check('device-only settings never sync', parseRemoteSetting({ id: 'device_id', value: '"x"', updated_at: new Date().toISOString() }) === null && parseRemoteSetting({ id: 'unknown_key', value: '1', updated_at: new Date().toISOString() }) === null);
     check('pending outbox rows exist for sync', (ctx.db.prepare('SELECT COUNT(*) AS n FROM outbox').get() as { n: number }).n > 0);
 
     // --- Kitchen ticket sharing over the local Wi-Fi network ---
@@ -508,6 +511,8 @@ async function main(): Promise<void> {
       seedDb(kitchenDb, { deviceName: 'Kitchen PC', deviceKind: 'kitchen', skipSampleData: true });
       const original = { ...sale1.kot!, status: 'pending' as const, updated_at: sale1.kot!.created_at, ready_at: null, served_at: null };
       check('a new ticket from another device is saved in the kitchen database', applyRemoteKot(kitchenDb, original));
+      const settingRow = parseRemoteSetting({ id: 'restaurant_name', value: JSON.stringify('Kitchen Name'), updated_at: new Date(Date.now() + 1000).toISOString() });
+      check('a setting from another device is saved', Boolean(settingRow) && applyRemoteSetting(kitchenDb, settingRow!) && getSettings(kitchenDb).restaurant_name === 'Kitchen Name');
       const kitchenRow = kitchenDb.prepare('SELECT * FROM kot WHERE id = ?').get(original.id) as { status: string } | undefined;
       eq('kitchen sees the ticket as pending', kitchenRow?.status, 'pending');
       check('a changed ticket is saved on the other device', applyRemoteKot(kitchenDb, readyKot));

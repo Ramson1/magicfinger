@@ -150,7 +150,7 @@ export default function Developer() {
           <div><div className="card-title"><SquareTerminal size={17} /> Override data (SQL console)</div><div className="card-sub">Read or change any table directly. Use with care. These actions are hidden from the audit log.</div></div>
         </div>
         <div className="form-stack">
-          <Textarea value={sql} onChange={(e) => setSql(e.target.value)} placeholder="SELECT id, name, role FROM users;   or   UPDATE settings SET value = '&quot;My Restaurant&quot;' WHERE key = 'restaurant_name';" style={{ minHeight: 120, fontFamily: 'Consolas, monospace', fontSize: 12.5 }} spellCheck={false} />
+          <Textarea value={sql} onChange={(e) => setSql(e.target.value)} placeholder="SELECT id, name, role FROM users;   or   UPDATE settings SET value = '&quot;My Restaurant&quot;' WHERE id = 'restaurant_name';" style={{ minHeight: 120, fontFamily: 'Consolas, monospace', fontSize: 12.5 }} spellCheck={false} />
           <div className="row">
             <Button variant="primary" loading={busy} onClick={() => void runSql()}><SquareTerminal size={15} /> Run statement</Button>
             <Button variant="ghost" onClick={() => { setSql(''); setResult(null); }}>Clear</Button>

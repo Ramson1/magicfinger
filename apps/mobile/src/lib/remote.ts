@@ -17,7 +17,8 @@ export type RemoteTable =
   | 'users'
   | 'staff_shifts'
   | 'clock_records'
-  | 'licenses';
+  | 'licenses'
+  | 'settings';
 
 export const REMOTE_COLUMNS: Record<RemoteTable, string[]> = {
   restaurant_tables: ['id', 'name', 'seats', 'status', 'updated_at', 'deleted_at'],
@@ -28,6 +29,7 @@ export const REMOTE_COLUMNS: Record<RemoteTable, string[]> = {
   staff_shifts: ['id', 'user_id', 'shift_date', 'start_time', 'end_time', 'position', 'note', 'status', 'assigned_by', 'assigned_by_name', 'created_at', 'updated_at', 'deleted_at'],
   clock_records: ['id', 'user_id', 'shift_id', 'clock_in_at', 'clock_out_at', 'clock_in_note', 'clock_out_note', 'created_at', 'updated_at', 'deleted_at'],
   licenses: ['id', 'tenant_id', 'plan', 'expires_at', 'token', 'max_devices', 'updated_at', 'deleted_at'],
+  settings: ['id', 'value', 'updated_at'],
 };
 
 export const REMOTE_TABLES = Object.keys(REMOTE_COLUMNS) as RemoteTable[];

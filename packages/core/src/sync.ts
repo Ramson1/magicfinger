@@ -7,6 +7,7 @@ import type { Role } from './types.ts';
  */
 export const SYNCED_TABLES = [
   'users',
+  'settings',
   'categories',
   'products',
   'customers',
@@ -28,6 +29,26 @@ export const SYNCED_TABLES = [
 ] as const;
 
 export type SyncedTable = (typeof SYNCED_TABLES)[number];
+
+/**
+ * Settings keys that stay on each device and never sync: cloud connection values (from .env),
+ * device identity and license data. Every other setting syncs over Wi-Fi and the cloud.
+ */
+export const LOCAL_SETTING_KEYS = [
+  'sync_url',
+  'sync_anon_key',
+  'sync_enabled',
+  'tenant_id',
+  'device_id',
+  'device_name',
+  'license_public_key',
+  'trial_seeded',
+] as const;
+
+/** True when a saved setting must be shared with other devices and the cloud. */
+export function isSyncedSettingKey(key: string): boolean {
+  return !(LOCAL_SETTING_KEYS as readonly string[]).includes(key);
+}
 
 /** Every Supabase table name starts with this prefix. Local SQLite names stay the same. */
 export const CLOUD_TABLE_PREFIX = 'magicfinger_';

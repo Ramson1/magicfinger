@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS clock_records (
   clock_in_at TEXT NOT NULL DEFAULT '', clock_out_at TEXT, clock_in_note TEXT NOT NULL DEFAULT '', clock_out_note TEXT NOT NULL DEFAULT '',
   created_at TEXT, updated_at TEXT, deleted_at TEXT
 );
+CREATE TABLE IF NOT EXISTS settings (
+  id TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS sync_state (key TEXT PRIMARY KEY, value TEXT);
 CREATE INDEX IF NOT EXISTS idx_kot_status ON kot(status);
 CREATE INDEX IF NOT EXISTS idx_stock_movements_created ON stock_movements(created_at);

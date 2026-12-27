@@ -96,7 +96,7 @@ export class LicenseManager {
         .run(tenantId, tenantId, 'trial', new Date(payload.exp * 1000).toISOString(), token, 5, now);
       this.db
         .prepare(
-          'INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+          'INSERT INTO settings(id, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
         )
         .run('trial_seeded', 'true', now);
     })();
@@ -129,7 +129,7 @@ export class LicenseManager {
       // remember tenant id so sync uses it
       this.db
         .prepare(
-          'INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+          'INSERT INTO settings(id, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
         )
         .run('tenant_id', JSON.stringify(check.tenantId), now);
       outbox(this.db, 'licenses', id);

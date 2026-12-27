@@ -267,6 +267,7 @@ export class SyncWorker {
     const start = since ? new Date(new Date(since).getTime() - 5000).toISOString() : new Date(0).toISOString();
     const pulledAt = nowIso();
     let maxRemote = '';
+    let settingsChanged = false;
 
     for (const table of SYNCED_TABLES) {
       let from = 0;
@@ -281,7 +282,7 @@ export class SyncWorker {
         const applyTable = this.db.transaction(() => {
           for (const r of remote) {
             if (timeMs(r.updated_at) > timeMs(maxRemote)) maxRemote = isoOf(timeMs(r.updated_at));
-            this.applyRemote(table, r, tenant);
+            if (this.applyRemote(table, r, tenant) && table === 'settings') settingsChanged = true;
           }
         });
         applyTable();
@@ -292,6 +293,7 @@ export class SyncWorker {
     // Stock quantity is a ledger total, not a last-write-wins column: recompute it from the
     // merged stock_movements rows so a sale on another device is never lost.
     this.reconcileStock();
+    if (settingsChanged) this.hooks.emit('data:changed', { entity: 'settings' });
     // Cursor from the newest cloud timestamp seen (not this device's clock, which may be wrong).
     if (maxRemote) {
       const prev = getSyncState(this.db, 'last_pull_at');
@@ -316,29 +318,30 @@ export class SyncWorker {
     } catch { /* stock reconciliation is best effort; local data stays correct */ }
   }
 
-  private applyRemote(table: SyncedTable, remoteIn: Record<string, unknown>, tenant: string): void {
+  /** Apply one remote row. Returns true when the local copy changed or was queued for push. */
+  private applyRemote(table: SyncedTable, remoteIn: Record<string, unknown>, tenant: string): boolean {
     const remote = remoteIn;
     const local = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(remote.id as string) as SyncRow | undefined;
 
     // licenses: only accept the tenant's license and re-verify the token before use.
     if (table === 'licenses') {
-      if (String(remote.tenant_id ?? '') !== tenant) return;
+      if (String(remote.tenant_id ?? '') !== tenant) return false;
       const localUpdated = local?.updated_at ? String(local.updated_at) : '';
-      if (local && !(timeMs(remote.updated_at) > timeMs(localUpdated))) return;
+      if (local && !(timeMs(remote.updated_at) > timeMs(localUpdated))) return false;
       this.hooks.onLicenseRow?.(remote);
-      return;
+      return false;
     }
 
     const remoteCols = Object.keys(remote).filter((c) => c !== 'tenant_id');
 
     if (!local) {
       const cols = remoteCols;
-      if (cols.length === 0) return;
+      if (cols.length === 0) return false;
       const values = cols.map((c) => this.sqlValue(c, remote[c]));
       this.db
         .prepare(`INSERT INTO ${table} (${cols.join(', ')}, id) VALUES (${cols.map(() => '?').join(', ')}, ?)`)
         .run(...values, remote.id as string);
-      return;
+      return true;
     }
 
     const localRow = local as SyncRow;
@@ -355,10 +358,14 @@ export class SyncWorker {
       mergedRow.updated_at = bumpAfter(maxIso(localRow.updated_at, remoteRow.updated_at), this.hwm());
       this.writeLocalRow(table, localRow, mergedRow);
       outbox(this.db, table, String(remote.id));
-      return;
+      return true;
     }
 
-    if (!sameRow(table, mergedRow, localRow)) this.writeLocalRow(table, localRow, mergedRow);
+    if (!sameRow(table, mergedRow, localRow)) {
+      this.writeLocalRow(table, localRow, mergedRow);
+      return true;
+    }
+    return false;
   }
 
   private toCloudRow(table: SyncedTable, row: Record<string, unknown>, tenant: string): Record<string, unknown> {

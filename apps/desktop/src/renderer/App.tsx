@@ -143,7 +143,13 @@ function Shell() {
       if (name === 'license:changed') setLicense(payload as LicenseStatus);
       else if (name === 'sync:changed') setSync(payload as SyncStatus);
       else if (name === 'chat:changed') { setChatNew(true); }
-      else if (name === 'data:changed' || name === 'kot:changed') { void refreshKot(); void refreshInventoryAlerts(); }
+      else if (name === 'data:changed') {
+        if ((payload as { entity?: string } | null)?.entity === 'settings') {
+          void api.rpc('settings.get').then(setSettings).catch(() => { /* ignore */ });
+        }
+        void refreshKot(); void refreshInventoryAlerts();
+      }
+      else if (name === 'kot:changed') { void refreshKot(); void refreshInventoryAlerts(); }
     });
     const timer = setInterval(async () => {
       if (!sessionRef.current) return;

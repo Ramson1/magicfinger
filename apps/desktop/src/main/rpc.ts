@@ -8,6 +8,7 @@ import {
   areasForRole,
   can,
   computeSale,
+  isSyncedSettingKey,
   endOfDayIso,
   formatNaira,
   genId,
@@ -63,6 +64,7 @@ export interface RpcContext {
     publishInventoryMovement: (row: StockMovementRow) => void;
     publishShift: (row: StaffShiftRow) => void;
     publishClockRecord: (row: ClockRecordRow) => void;
+    publishSettings: (rows: Array<{ id: string; value: string; updated_at: string }>) => void;
     info: () => { port: number; addresses: string[] };
   };
   emit: (name: string, payload: unknown) => void;
@@ -1507,6 +1509,7 @@ export class RpcServer {
         out.push({ id, name, startTime, endTime });
       }
       saveSettings(this.db, { shift_presets: JSON.stringify(out) });
+      this.publishSettings(['shift_presets']);
       audit(this.db, this.actor(), 'shift.presets', 'settings', null, out.map((s) => `${s.name} ${s.startTime}-${s.endTime}`).join(', '));
       return out;
     },
@@ -1745,6 +1748,8 @@ export class RpcServer {
         patch.manager_pin = raw ? hashPin(raw) : '';
       }
       const updated = saveSettings(this.db, patch);
+      this.publishSettings(Object.keys(patch));
+      this.ctx.emit('data:changed', { entity: 'settings' });
       audit(this.db, this.actor(), 'settings.save', 'settings', null, Object.keys(patch).join(', '));
       if ('license_public_key' in patch || 'sync_enabled' in patch) this.ctx.emit('license:changed', this.ctx.getLicense().status());
       return this.visibleSettings();
@@ -1757,6 +1762,19 @@ export class RpcServer {
 
   private queue(table: string, id: string): void {
     outbox(this.db, table, id);
+  }
+
+  /** Share changed settings with desktop peers on the Wi-Fi network. Best effort. */
+  private publishSettings(keys: string[]): void {
+    const idList = keys.filter((k) => isSyncedSettingKey(k));
+    if (idList.length === 0) return;
+    try {
+      const rows = this.rows<{ id: string; value: string; updated_at: string }>(
+        `SELECT id, value, updated_at FROM settings WHERE id IN (${idList.map(() => '?').join(',')})`,
+        ...idList,
+      );
+      this.ctx.lanChat().publishSettings(rows);
+    } catch { /* LAN sharing is best effort */ }
   }
 
   private setTableStatus(id: string, status: TableRow['status'], now = nowIso()): void {

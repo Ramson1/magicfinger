@@ -21,7 +21,7 @@ export const TRANSFER_VERSION = 1;
 
 /** Tables included in the mobile transfer file. Licenses stay with the desktop and cloud. */
 const TRANSFER_TABLES: RemoteTable[] = [
-  'users', 'restaurant_tables', 'kot', 'inventory_items', 'stock_movements', 'staff_shifts', 'clock_records',
+  'users', 'restaurant_tables', 'kot', 'inventory_items', 'stock_movements', 'staff_shifts', 'clock_records', 'settings',
 ];
 
 export interface MobileTransferExport {

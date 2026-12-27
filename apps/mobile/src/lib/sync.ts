@@ -28,7 +28,7 @@ export interface MobileSyncStatus {
 
 type Row = Record<string, unknown>;
 
-const PULL_TABLES: RemoteTable[] = ['restaurant_tables', 'kot', 'inventory_items', 'stock_movements', 'users', 'staff_shifts', 'clock_records'];
+const PULL_TABLES: RemoteTable[] = ['restaurant_tables', 'kot', 'inventory_items', 'stock_movements', 'users', 'staff_shifts', 'clock_records', 'settings'];
 
 /** Tables this device may push to the cloud (it edits tickets, tables and stock usage). */
 const PUSH_TABLES: readonly RemoteTable[] = ['restaurant_tables', 'kot', 'inventory_items', 'stock_movements'];

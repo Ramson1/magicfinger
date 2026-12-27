@@ -61,6 +61,11 @@ create table if not exists public.magicfinger_users (
   deleted_at timestamptz
 );
 
+create table if not exists public.magicfinger_settings (
+  id text primary key, tenant_id text not null default '', value text not null,
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists public.magicfinger_categories (
   id text primary key, tenant_id text not null default '', name text not null, color text not null default '#f4a732',
   sort integer not null default 0, updated_at timestamptz, deleted_at timestamptz
@@ -175,6 +180,7 @@ create table if not exists public.magicfinger_clock_records (
 -- ---------------------------------------------------------------------------
 -- Indexes
 -- ---------------------------------------------------------------------------
+create index if not exists idx_magicfinger_settings_tenant_updated on public.magicfinger_settings(tenant_id, updated_at);
 create index if not exists idx_magicfinger_sales_tenant_updated on public.magicfinger_sales(tenant_id, updated_at);
 create index if not exists idx_magicfinger_customers_tenant on public.magicfinger_customers(tenant_id);
 create index if not exists idx_magicfinger_products_tenant on public.magicfinger_products(tenant_id);
@@ -202,7 +208,7 @@ do $$
 declare
   t text;
   tables text[] := array[
-    'magicfinger_users','magicfinger_categories','magicfinger_products','magicfinger_customers',
+    'magicfinger_users','magicfinger_settings','magicfinger_categories','magicfinger_products','magicfinger_customers',
     'magicfinger_restaurant_tables','magicfinger_inventory_items','magicfinger_recipes',
     'magicfinger_stock_movements','magicfinger_sales','magicfinger_sale_items','magicfinger_sale_payments',
     'magicfinger_cashback_ledger','magicfinger_expenses','magicfinger_licenses','magicfinger_devices',

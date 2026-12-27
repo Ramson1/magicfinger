@@ -18,7 +18,7 @@
 import { createSocket, type Socket as UdpSocket } from 'node:dgram';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { networkInterfaces } from 'node:os';
-import { genId, localDateKey, nowIso, type Role } from '@magicfinger/core';
+import { DEFAULT_SETTINGS, genId, isSyncedSettingKey, localDateKey, nowIso, type Role } from '@magicfinger/core';
 import { audit, outbox, verifyPin, type Db } from './db';
 import { bumpAfter, maxIso, mergeRow, sameRow, type SyncRow } from './merge';
 import type { ChatMessageRow, ChatPeer, ClockRecordRow, InventoryItemRow, KotRow, StaffShiftRow, StockMovementRow, TableRow } from '../shared/types';
@@ -36,6 +36,7 @@ const KOT_CATCHUP_DAYS = 2;
 const KOT_STATUSES: KotRow['status'][] = ['pending', 'preparing', 'ready', 'served', 'cancelled'];
 const TABLE_STATUSES: TableRow['status'][] = ['available', 'occupied', 'reserved'];
 const MAX_MOBILE_BYTES = 512 * 1024;
+const MAX_SETTINGS_BYTES = 64 * 1024;
 const MOBILE_PUSH_TABLES = ['kot', 'restaurant_tables', 'inventory_items', 'stock_movements'] as const;
 const OWNER_ROLES = ['admin', 'manager', 'dev'];
 
@@ -91,6 +92,41 @@ function text(value: unknown, max: number): string {
 
 function optionalText(value: unknown, max: number): string | null {
   return typeof value === 'string' && value ? value.slice(0, max) : null;
+}
+
+export interface RemoteSettingRow {
+  id: string;
+  value: string;
+  updated_at: string;
+}
+
+/** Check a setting that arrived from another device on the LAN. Only synced keys are accepted. */
+export function parseRemoteSetting(value: unknown): RemoteSettingRow | null {
+  if (!value || typeof value !== 'object') return null;
+  const o = value as Record<string, unknown>;
+  const id = text(o.id, 80).trim();
+  if (!id || !(id in DEFAULT_SETTINGS) || !isSyncedSettingKey(id)) return null;
+  const raw = typeof o.value === 'string' ? o.value : '';
+  if (!raw || raw.length > 20_000) return null;
+  try { JSON.parse(raw); } catch { return null; }
+  const updatedAt = typeof o.updated_at === 'string' && o.updated_at ? o.updated_at.slice(0, 40) : '';
+  if (!updatedAt) return null;
+  return { id, value: raw, updated_at: updatedAt };
+}
+
+/** Save one setting from another device. The newer copy wins. Returns true when the local value changed. */
+export function applyRemoteSetting(db: Db, row: RemoteSettingRow): boolean {
+  const local = db.prepare('SELECT * FROM settings WHERE id = ?').get(row.id) as SyncRow | undefined;
+  if (!local) {
+    db.prepare('INSERT INTO settings(id, value, updated_at) VALUES (?, ?, ?)').run(row.id, row.value, row.updated_at);
+    outbox(db, 'settings', row.id);
+    return true;
+  }
+  const merged = mergeRow('settings', local, row as unknown as SyncRow);
+  if (sameRow('settings', merged, local)) return false;
+  db.prepare('UPDATE settings SET value = ?, updated_at = ? WHERE id = ?').run(merged.value, merged.updated_at, row.id);
+  outbox(db, 'settings', row.id);
+  return true;
 }
 
 /** Check and clean a kitchen ticket that arrived from another device on the LAN. */
@@ -460,6 +496,7 @@ export interface MobileSyncResult {
     staff_shifts: unknown[];
     clock_records: unknown[];
     licenses: unknown[];
+    settings: unknown[];
   };
   loginResult?: { ok: boolean; error?: string; token?: string; user?: { id: string; name: string; role: string; username: string } };
   clockResult?: { ok: boolean; error?: string; record?: ClockRecordRow; shift?: StaffShiftRow | null; minutes?: number };
@@ -666,6 +703,8 @@ export function mobileSync(db: Db, req: MobileSyncRequest, opts: MobileSyncOptio
     staff_shifts: rowsSince('SELECT * FROM staff_shifts WHERE 1 = 1', 1000),
     clock_records: rowsSince('SELECT * FROM clock_records WHERE 1 = 1', 1000),
     licenses: rowsSince('SELECT id, tenant_id, plan, expires_at, token, max_devices, updated_at, deleted_at FROM licenses WHERE 1 = 1', 50),
+    settings: (db.prepare('SELECT id, value, updated_at FROM settings WHERE updated_at > ? ORDER BY updated_at ASC LIMIT 500').all(since) as Array<{ id: string }>)
+      .filter((r) => isSyncedSettingKey(r.id)),
   };
 
   return {
@@ -742,6 +781,13 @@ export class LanChat {
   /** Send a new or changed clock record to every desktop on the Wi-Fi network. */
   publishClockRecord(row: ClockRecordRow): void {
     for (const peer of this.peerMap.values()) this.postJson(peer, '/clock', row);
+  }
+
+  /** Send changed settings to every desktop on the Wi-Fi network. */
+  publishSettings(rows: RemoteSettingRow[]): void {
+    for (const row of rows) {
+      for (const peer of this.peerMap.values()) this.postJson(peer, '/settings', row);
+    }
   }
 
   /** Address and port staff phones use to reach this desktop on the Wi-Fi network. */
@@ -885,6 +931,22 @@ export class LanChat {
             outbox(db, 'clock_records', row.id);
             this.opts.emit('shifts:changed', { id: row.id, remote: true });
             this.opts.emit('data:changed', { entity: 'shifts' });
+          }
+          reply(200, { ok: true });
+        } catch {
+          reply(400, { ok: false });
+        }
+      });
+      return;
+    }
+    if (req.method === 'POST' && req.url === '/settings') {
+      this.readBody(req, res, MAX_SETTINGS_BYTES, (raw) => {
+        let row: RemoteSettingRow | null = null;
+        try { row = parseRemoteSetting(JSON.parse(raw)); } catch { row = null; }
+        if (!row) { reply(400, { ok: false }); return; }
+        try {
+          if (applyRemoteSetting(this.opts.getDb(), row)) {
+            this.opts.emit('data:changed', { entity: 'settings' });
           }
           reply(200, { ok: true });
         } catch {
@@ -1108,7 +1170,7 @@ export class LanChat {
       try { this.udp.send(payload, 0, payload.length, udpPort, address, () => { /* ignore */ }); } catch { /* ignore */ }
     }
     const changed = !prev || prev.userName !== record.userName || prev.role !== record.role || prev.deviceName !== record.deviceName;
-    if (!prev) { this.catchUp(record); this.catchUpKot(record); this.catchUpInventory(record); this.catchUpShiftsAndClock(record); }
+    if (!prev) { this.catchUp(record); this.catchUpKot(record); this.catchUpInventory(record); this.catchUpShiftsAndClock(record); this.catchUpSettings(record); }
     if (changed) this.opts.emit('chat:changed', { peer: record.deviceId });
   }
 
@@ -1205,6 +1267,14 @@ export class LanChat {
       for (const row of shifts.reverse()) this.postJson(peer, '/shift', row);
       const records = db.prepare('SELECT * FROM clock_records ORDER BY updated_at DESC LIMIT 500').all() as unknown as ClockRecordRow[];
       for (const row of records.reverse()) this.postJson(peer, '/clock', row);
+    } catch { /* ignore */ }
+  }
+
+  /** Send the saved settings to a newly found desktop peer. */
+  private catchUpSettings(peer: PeerRecord): void {
+    try {
+      const rows = this.opts.getDb().prepare('SELECT id, value, updated_at FROM settings').all() as unknown as RemoteSettingRow[];
+      for (const row of rows) if (isSyncedSettingKey(row.id)) this.postJson(peer, '/settings', row);
     } catch { /* ignore */ }
   }
 

@@ -12,7 +12,7 @@
  * rebuilt from the stock_movements ledger). Imported changes are queued in the outbox so
  * they also reach the cloud and Wi-Fi peers on the next sync.
  */
-import { SYNCED_TABLES, nowIso, type SyncedTable } from '@magicfinger/core';
+import { SYNCED_TABLES, isSyncedSettingKey, nowIso, type SyncedTable } from '@magicfinger/core';
 import { outbox, type Db } from './db';
 import { bumpAfter, isoOf, maxIso, mergeRow, sameRow, timeMs, type SyncRow } from './merge';
 
@@ -53,7 +53,9 @@ function tableColumns(db: Db, table: string): Set<string> {
 export function buildTransferBundle(db: Db, source = 'desktop'): TransferBundle {
   const tables: Partial<Record<SyncedTable, SyncRow[]>> = {};
   for (const table of TRANSFER_TABLES) {
-    tables[table] = db.prepare(`SELECT * FROM ${table}`).all() as SyncRow[];
+    const rows = db.prepare(`SELECT * FROM ${table}`).all() as SyncRow[];
+    // Device identity, cloud connection and license values stay on this device.
+    tables[table] = table === 'settings' ? rows.filter((r) => isSyncedSettingKey(String(r.id ?? ''))) : rows;
   }
   return {
     format: TRANSFER_FORMAT,
@@ -115,6 +117,7 @@ export function importTransferBundle(db: Db, bundle: TransferBundle): TransferIm
         if (!raw || typeof raw !== 'object') continue;
         const id = String((raw as SyncRow).id ?? '').trim();
         if (!id) continue;
+        if (table === 'settings' && !isSyncedSettingKey(id)) continue;
         rows++;
         const incoming: SyncRow = {};
         for (const [key, value] of Object.entries(raw as SyncRow)) {
