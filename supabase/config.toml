@@ -6,9 +6,11 @@ enabled = true
 verify_jwt = true
 
 # Create a Flutterwave checkout link. The desktop calls it with the anon key.
+# verify_jwt is off so Flutterwave can open the redirect page (GET) in the browser.
+# POST checks the apikey header itself (see license-checkout/index.ts).
 [functions.license-checkout]
 enabled = true
-verify_jwt = true
+verify_jwt = false
 
 # Verify a Flutterwave payment and extend the license.
 [functions.renew-license]

@@ -9,7 +9,7 @@
 // sends the amount. A pending payment row is saved before the Flutterwave link is returned,
 // so renew-license can verify the exact amount, currency, tenant and reference later.
 
-import { CORS, json, adminClient, ALLOWED_MONTHS } from '../_shared/license.ts';
+import { CORS, json, adminClient, safeEqual, ALLOWED_MONTHS } from '../_shared/license.ts';
 
 const donePage = () => new Response(
   `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -24,6 +24,15 @@ Deno.serve(async (req: Request) => {
   // Flutterwave sends the customer here after payment (default redirect page).
   if (req.method === 'GET') return donePage();
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+
+  // The function has no Supabase JWT check (the browser redirect page is a public GET),
+  // so the anon key is checked here. The desktop sends it in the apikey header.
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+  if (anonKey) {
+    const auth = req.headers.get('authorization') ?? '';
+    const given = (req.headers.get('apikey') || auth.replace(/^Bearer\s+/i, '')).trim();
+    if (!given || !safeEqual(given, anonKey)) return json({ error: 'Missing or invalid anon key.' }, 401);
+  }
 
   try {
     const body = await req.json().catch(() => ({}));

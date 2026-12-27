@@ -279,13 +279,20 @@ export class SyncWorker {
         if (error) throw new Error(`Pull ${table}: ${error.message}`);
         const remote = (data ?? []) as Array<Record<string, unknown>>;
         if (remote.length === 0) break;
+        const licenseRows: Array<Record<string, unknown>> = [];
         const applyTable = this.db.transaction(() => {
           for (const r of remote) {
             if (timeMs(r.updated_at) > timeMs(maxRemote)) maxRemote = isoOf(timeMs(r.updated_at));
+            // License activation starts its own transaction, so run it after this one commits.
+            if (table === 'licenses') {
+              licenseRows.push(r);
+              continue;
+            }
             if (this.applyRemote(table, r, tenant) && table === 'settings') settingsChanged = true;
           }
         });
         applyTable();
+        for (const r of licenseRows) this.applyLicenseRow(r, tenant);
         if (remote.length < pageSize) break;
         from += pageSize;
       }
@@ -323,15 +330,6 @@ export class SyncWorker {
     const remote = remoteIn;
     const local = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(remote.id as string) as SyncRow | undefined;
 
-    // licenses: only accept the tenant's license and re-verify the token before use.
-    if (table === 'licenses') {
-      if (String(remote.tenant_id ?? '') !== tenant) return false;
-      const localUpdated = local?.updated_at ? String(local.updated_at) : '';
-      if (local && !(timeMs(remote.updated_at) > timeMs(localUpdated))) return false;
-      this.hooks.onLicenseRow?.(remote);
-      return false;
-    }
-
     const remoteCols = Object.keys(remote).filter((c) => c !== 'tenant_id');
 
     if (!local) {
@@ -366,6 +364,15 @@ export class SyncWorker {
       return true;
     }
     return false;
+  }
+
+  /** Apply one remote licenses row. Runs outside the pull transaction because activation uses one. */
+  private applyLicenseRow(remote: Record<string, unknown>, tenant: string): void {
+    if (String(remote.tenant_id ?? '') !== tenant) return;
+    const local = this.db.prepare('SELECT updated_at FROM licenses WHERE id = ?').get(remote.id as string) as { updated_at?: string } | undefined;
+    const localUpdated = local?.updated_at ? String(local.updated_at) : '';
+    if (local && !(timeMs(remote.updated_at) > timeMs(localUpdated))) return;
+    this.hooks.onLicenseRow?.(remote);
   }
 
   private toCloudRow(table: SyncedTable, row: Record<string, unknown>, tenant: string): Record<string, unknown> {
