@@ -4,7 +4,7 @@ import { can, formatNaira, type Permission, type Role, type Settings } from '@ma
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { fmtDateTime } from '../lib/format';
-import { Button, EmptyState, Field, Input, Modal, PageHeader, SearchInput, useAction, useLoad, useToast } from '../components/ui';
+import { Button, EmptyState, Field, Input, Modal, PageHeader, PasswordInput, SearchInput, useAction, useLoad, useToast } from '../components/ui';
 import { ReceiptModal } from '../components/Receipt';
 import type { SaleDetail, SaleRow, SaleWithMeta } from '../../shared/types';
 
@@ -52,7 +52,7 @@ export default function Sales() {
   const doVoid = async (kind: 'voidSale' | 'refund') => {
     if (!voidSale) return;
     if (!reason.trim()) return toast('Enter a reason.', 'error');
-    if (!/^\\d{4,6}$/.test(pin)) return toast('Enter the manager PIN.', 'error');
+    if (!/^\d{4,6}$/.test(pin)) return toast('Enter a 4 to 6 digit manager PIN.', 'error');
     const res = await run(() => api.rpc(`sales.${kind}`, { id: voidSale.id, reason: reason.trim(), pin }), kind === 'refund' ? 'Sale refunded.' : 'Sale voided.');
     if (res) {
       setVoidSale(null); setReason(''); setPin('');
@@ -150,7 +150,7 @@ export default function Sales() {
       }>
         <div className="form-stack">
           <Field label="Reason"><Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Wrong order" /></Field>
-          <Field label="Manager PIN"><Input type="password" inputMode="numeric" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\\D/g, ''))} placeholder="••••" /></Field>
+          <Field label="Manager PIN"><PasswordInput inputMode="numeric" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} placeholder="••••" /></Field>
         </div>
       </Modal>
 

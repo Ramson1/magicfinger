@@ -283,7 +283,7 @@ export function PinDialog({ open, title, subtitle, onClose, onSubmit }: {
       }
     >
       <Field label="Manager / Admin PIN">
-        <Input type="password" inputMode="numeric" autoFocus value={pin} maxLength={6} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }} placeholder="••••" />
+        <PasswordInput inputMode="numeric" autoFocus value={pin} maxLength={6} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} onKeyDown={(e) => { if (e.key === 'Enter') void submit(); }} placeholder="••••" />
       </Field>
     </Modal>
   );

@@ -63,6 +63,7 @@ export default function SettingsScreen({
   const [syncingNow, setSyncingNow] = useState(false);
   const [transferBusy, setTransferBusy] = useState<'' | 'export' | 'import'>('');
   const [managerPin, setManagerPin] = useState('');
+  const [showManagerPin, setShowManagerPin] = useState(false);
   const [managerPinBusy, setManagerPinBusy] = useState(false);
 
   const loadHistory = useCallback(async () => {
@@ -210,15 +211,20 @@ export default function SettingsScreen({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Manager PIN (void / refund)</Text>
           <Text style={styles.cardSub}>Set a PIN only the manager knows. Leave empty to allow any admin or manager staff PIN.</Text>
-          <TextInput
-            style={styles.input}
-            placeholder="New manager PIN (4 to 6 digits)"
-            placeholderTextColor={t.ink3}
-            value={managerPin}
-            onChangeText={(v) => setManagerPin(v.replace(/\D/g, ''))}
-            keyboardType="number-pad"
-            secureTextEntry
-          />
+          <View style={styles.pinRow}>
+            <TextInput
+              style={[styles.input, styles.pinInput]}
+              placeholder="New manager PIN (4 to 6 digits)"
+              placeholderTextColor={t.ink3}
+              value={managerPin}
+              onChangeText={(v) => setManagerPin(v.replace(/\D/g, ''))}
+              keyboardType="number-pad"
+              secureTextEntry={!showManagerPin}
+            />
+            <Pressable onPress={() => setShowManagerPin((v) => !v)} style={styles.pinEyeBtn} accessibilityLabel={showManagerPin ? 'Hide manager PIN' : 'Show manager PIN'}>
+              <Text style={styles.pinEyeText}>{showManagerPin ? 'Hide' : 'Show'}</Text>
+            </Pressable>
+          </View>
           <Pressable
             style={[styles.secondaryBtn, managerPinBusy && { opacity: 0.6 }]}
             disabled={managerPinBusy}
@@ -411,6 +417,10 @@ function makeStyles(theme: AppTheme) {
     importBtn: { flex: 1, alignItems: 'center', paddingVertical: 12, borderRadius: theme.pill, backgroundColor: theme.accent },
     importBtnText: { fontSize: 13.5, fontWeight: '800', color: theme.onAccent },
     input: { backgroundColor: theme.surface, borderRadius: theme.pill, borderWidth: 1, borderColor: theme.border, paddingHorizontal: 14, paddingVertical: 11, color: theme.ink, fontSize: 14, marginTop: 4 },
+    pinRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    pinInput: { flex: 1 },
+    pinEyeBtn: { marginTop: 4, paddingHorizontal: 14, paddingVertical: 11, borderRadius: theme.pill, backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border },
+    pinEyeText: { fontSize: 12.5, fontWeight: '700', color: theme.ink2 },
     signOutBtn: { marginTop: 4, borderRadius: theme.pill, paddingVertical: 14, alignItems: 'center', borderWidth: 1.5, borderColor: theme.danger, backgroundColor: 'transparent' },
     signOutText: { color: theme.danger, fontWeight: '800', fontSize: 14.5 },
   });

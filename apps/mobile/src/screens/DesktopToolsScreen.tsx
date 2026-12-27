@@ -186,20 +186,28 @@ function Field({ label, value, onChange, placeholder, keyboard, secure, multilin
   label: string; value: string; onChange: (v: string) => void; placeholder?: string; keyboard?: 'numeric' | 'decimal-pad' | 'default'; secure?: boolean; multiline?: boolean;
 }) {
   const { t, styles } = useToolStyles();
+  const [show, setShow] = useState(false);
   return (
     <View style={{ gap: 4 }}>
       <Text style={styles.label}>{label}</Text>
-      <TextInput
-        style={[styles.input, multiline && { minHeight: 76, textAlignVertical: 'top' }]}
-        value={value}
-        onChangeText={onChange}
-        placeholder={placeholder}
-        placeholderTextColor={t.ink3}
-        keyboardType={keyboard === 'numeric' ? 'number-pad' : keyboard === 'decimal-pad' ? 'decimal-pad' : 'default'}
-        secureTextEntry={secure}
-        multiline={multiline}
-        autoCapitalize="none"
-      />
+      <View style={styles.secureRow}>
+        <TextInput
+          style={[styles.input, styles.secureInput, multiline && { minHeight: 76, textAlignVertical: 'top' }]}
+          value={value}
+          onChangeText={onChange}
+          placeholder={placeholder}
+          placeholderTextColor={t.ink3}
+          keyboardType={keyboard === 'numeric' ? 'number-pad' : keyboard === 'decimal-pad' ? 'decimal-pad' : 'default'}
+          secureTextEntry={Boolean(secure) && !show}
+          multiline={multiline}
+          autoCapitalize="none"
+        />
+        {secure && (
+          <Pressable style={styles.eyeBtn} onPress={() => setShow((v) => !v)} accessibilityLabel={show ? 'Hide password' : 'Show password'}>
+            <Text style={styles.eyeText}>{show ? 'Hide' : 'Show'}</Text>
+          </Pressable>
+        )}
+      </View>
     </View>
   );
 }
@@ -1223,6 +1231,10 @@ function makeStyles(theme: AppTheme) {
     big: { fontSize: 26, fontWeight: '800', color: theme.ink },
     label: { fontSize: 12, fontWeight: '700', color: theme.ink2, marginTop: 8, marginBottom: 4 },
     input: { backgroundColor: theme.inputBg, borderRadius: theme.radiusSm, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14.5, color: theme.ink, borderWidth: 1, borderColor: theme.inputBorder },
+    secureRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    secureInput: { flex: 1 },
+    eyeBtn: { paddingHorizontal: 14, paddingVertical: 11, borderRadius: theme.pill, backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border },
+    eyeText: { fontSize: 12.5, fontWeight: '700', color: theme.ink2 },
     twoCols: { flexDirection: 'row', gap: 8 },
     rowBtns: { flexDirection: 'row', gap: 8, marginTop: 8 },
     btn: { marginTop: 10, backgroundColor: theme.accent, borderRadius: theme.pill, paddingVertical: 12, paddingHorizontal: 14, alignItems: 'center', borderWidth: 1 },

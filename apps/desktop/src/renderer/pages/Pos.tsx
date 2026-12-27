@@ -8,7 +8,7 @@ import {
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { fmtTime, initials } from '../lib/format';
-import { Button, EmptyState, Field, Input, Modal, Pill, SearchInput, Segmented, Select, useAction, useLoad, useToast } from '../components/ui';
+import { Button, EmptyState, Field, Input, Modal, PasswordInput, Pill, SearchInput, Segmented, Select, useAction, useLoad, useToast } from '../components/ui';
 import { ReceiptModal } from '../components/Receipt';
 import type {
   CategoryRow, CheckoutResult, CustomerRow, HeldOrderRow, KotStatus, PaymentInput, ProductRow, SaleDetail, TableRow,
@@ -604,7 +604,7 @@ function PaymentModal({ open, onClose, math, settings, cashier, customerName, on
 
         {needsPin && (
           <Field label="Manager PIN (discount approval)">
-            <Input type="password" inputMode="numeric" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} placeholder="••••" />
+            <PasswordInput inputMode="numeric" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} placeholder="••••" />
           </Field>
         )}
       </div>
