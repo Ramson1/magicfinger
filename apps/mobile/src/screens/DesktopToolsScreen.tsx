@@ -1,0 +1,1247 @@
+/**
+ * Desktop features on the staff phone.
+ * Shown to admin, manager, cashier and developer accounts. Every action runs on the admin
+ * computer over the restaurant Wi-Fi through the same RPC checks the desktop app uses, so
+ * permissions, license checks and the database stay the same.
+ */
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator, Linking, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View,
+} from 'react-native';
+import { useTheme, type AppTheme } from '../theme';
+import { callDesktop, syncLanNow, type LanStatus } from '../lib/lan';
+
+type Rec = Record<string, any>;
+
+const ORDER_TYPES: Array<{ key: string; label: string }> = [
+  { key: 'dine_in', label: 'Dine-in' }, { key: 'takeaway', label: 'Takeaway' }, { key: 'delivery', label: 'Delivery' },
+];
+const PAYMENTS: Array<{ key: string; label: string }> = [
+  { key: 'cash', label: 'Cash' }, { key: 'pos', label: 'POS / Card' }, { key: 'transfer', label: 'Transfer' },
+];
+const ROLE_OPTIONS = ['admin', 'manager', 'cashier', 'waiter', 'kitchen'];
+const STOCK_AREAS = ['Kitchen', 'Grill', 'Bar', 'Outside / Service', 'Store'];
+const REPORT_KINDS: Array<{ key: string; label: string }> = [
+  { key: 'transactions', label: 'Transactions' }, { key: 'sales_summary', label: 'Sales summary' },
+  { key: 'best_sellers', label: 'Best sellers' }, { key: 'by_payment', label: 'By payment' },
+  { key: 'by_cashier', label: 'By cashier' }, { key: 'by_category', label: 'By category' },
+  { key: 'cashback_issued', label: 'Cashback issued' }, { key: 'cashback_ledger', label: 'Cashback ledger' },
+  { key: 'inventory', label: 'Inventory' }, { key: 'expenses', label: 'Expenses' },
+  { key: 'profit_loss', label: 'Profit & loss' }, { key: 'top_customers', label: 'Top customers' },
+  { key: 'order_items', label: 'Order items' }, { key: 'least_sellers', label: 'Least sellers' },
+  { key: 'cashback_liability', label: 'Cashback liability' },
+];
+
+function money(n: unknown): string {
+  const v = Number(n ?? 0);
+  return `₦${v.toLocaleString([], { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+function when(iso: unknown): string {
+  if (typeof iso !== 'string' || !iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return d.toLocaleDateString([], { day: '2-digit', month: 'short' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+function todayKey(offset = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+function roleLabel(role: string): string {
+  const map: Record<string, string> = { admin: 'Administrator', manager: 'Manager', cashier: 'Cashier', waiter: 'Waiter', kitchen: 'Kitchen staff', dev: 'Developer' };
+  return map[role] ?? role;
+}
+
+interface ToolProps {
+  staff: { id: string; name: string; role: string };
+  lan: LanStatus;
+  onBack: () => void;
+}
+
+export default function DesktopToolsScreen({ staff, lan }: { staff: { id: string; name: string; role: string }; lan: LanStatus }) {
+  const { theme: t } = useTheme();
+  const styles = useMemo(() => makeStyles(t), [t]);
+  const [view, setView] = useState('');
+
+  const tools: Array<{ key: string; label: string; desc: string; devOnly?: boolean }> = [
+    { key: 'dashboard', label: 'Dashboard', desc: 'Today sales, counts, low stock and recent sales.' },
+    { key: 'pos', label: 'Point of Sale', desc: 'Take orders and checkout with cash, card or transfer.' },
+    { key: 'sales', label: 'Sales & receipts', desc: 'See sales, void or refund a sale with a manager PIN.' },
+    { key: 'menu', label: 'Menu & products', desc: 'Add or remove categories and products.' },
+    { key: 'customers', label: 'Customers', desc: 'Customer list, cashback balance, add and remove.' },
+    { key: 'expenses', label: 'Expenses', desc: 'Record and view restaurant expenses.' },
+    { key: 'tables', label: 'Table manager', desc: 'Add tables and change table status.' },
+    { key: 'stock', label: 'Stock manager', desc: 'Stock list, add items and stock in / out / waste.' },
+    { key: 'shifts', label: 'Staff shifts', desc: 'Assign shifts and see attendance for the week.' },
+    { key: 'chat', label: 'Team chat', desc: 'Send and read team messages.' },
+    { key: 'staff', label: 'Staff & devices', desc: 'Staff accounts, roles and linked devices.' },
+    { key: 'reports', label: 'Reports', desc: 'Run sales, stock, expense and profit reports.' },
+    { key: 'settings', label: 'Restaurant settings', desc: 'Restaurant name, VAT, phone and address.' },
+    { key: 'license', label: 'License', desc: 'License status, renewal code and online payment.' },
+    { key: 'developer', label: 'Developer tools', desc: 'SQL console and override tools.', devOnly: true },
+  ];
+  const canUse = staff.role === 'admin' || staff.role === 'dev';
+  const shown = tools.filter((x) => !x.devOnly || staff.role === 'dev');
+
+  if (!canUse) {
+    return <View style={styles.center}><Text style={styles.muted}>This account role does not have desktop tools.</Text></View>;
+  }
+
+  if (!view) {
+    return (
+      <ScrollView contentContainerStyle={styles.wrap}>
+        {!lan.online && (
+          <View style={styles.warnCard}>
+            <Text style={styles.warnTitle}>Admin computer not connected</Text>
+            <Text style={styles.warnText}>Desktop tools run on the admin computer. Connect this phone to the restaurant Wi-Fi and wait for the sync. You can still browse the list.</Text>
+          </View>
+        )}
+        <Text style={styles.source}>Signed in as {staff.name} · {roleLabel(staff.role)}. All desktop features below use the same data and role permissions as the desktop app.</Text>
+        {shown.map((tool) => (
+          <Pressable key={tool.key} style={styles.toolRow} onPress={() => setView(tool.key)}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.rowTitle}>{tool.label}</Text>
+              <Text style={styles.rowMeta}>{tool.desc}</Text>
+            </View>
+            <Text style={styles.chev}>›</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+    );
+  }
+
+  const back = () => setView('');
+  const props: ToolProps = { staff, lan, onBack: back };
+  const title = tools.find((x) => x.key === view)?.label ?? view;
+
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.subHead}>
+        <Pressable style={styles.backBtn} onPress={back}><Text style={styles.backText}>‹ Back</Text></Pressable>
+        <Text style={styles.subTitle}>{title}</Text>
+        <View style={{ width: 62 }} />
+      </View>
+      {view === 'dashboard' && <DashboardTool {...props} />}
+      {view === 'pos' && <PosTool {...props} />}
+      {view === 'sales' && <SalesTool {...props} />}
+      {view === 'menu' && <MenuTool {...props} />}
+      {view === 'customers' && <CustomersTool {...props} />}
+      {view === 'expenses' && <ExpensesTool {...props} />}
+      {view === 'tables' && <TablesTool {...props} />}
+      {view === 'stock' && <StockTool {...props} />}
+      {view === 'shifts' && <ShiftsTool {...props} />}
+      {view === 'chat' && <ChatTool {...props} />}
+      {view === 'staff' && <StaffTool {...props} />}
+      {view === 'reports' && <ReportsTool {...props} />}
+      {view === 'settings' && <SettingsTool {...props} />}
+      {view === 'license' && <LicenseTool {...props} />}
+      {view === 'developer' && <DeveloperTool {...props} />}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Shared bits
+// ---------------------------------------------------------------------------
+
+function useLoad<T>(loader: () => Promise<T>, deps: unknown[] = []) {
+  const [data, setData] = useState<T | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      setData(await loader());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load this page.');
+    } finally {
+      setLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+  useEffect(() => { void load(); }, [load]);
+  return { data, loading, error, reload: load, setError };
+}
+
+function Body({ loading, error, children, t }: { loading: boolean; error: string | null; children: React.ReactNode; t: AppTheme }) {
+  if (loading) return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}><ActivityIndicator color={t.accent} /></View>;
+  return (
+    <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 30, gap: 10 }}>
+      {error && <View style={{ backgroundColor: `${t.danger}18`, borderRadius: 16, padding: 12, borderWidth: 1, borderColor: `${t.danger}55` }}><Text style={{ color: t.danger, fontSize: 12.5, fontWeight: '700' }}>{error}</Text></View>}
+      {children}
+    </ScrollView>
+  );
+}
+
+function useToolStyles() {
+  const { theme: t } = useTheme();
+  const styles = useMemo(() => makeStyles(t), [t]);
+  return { t, styles };
+}
+
+function Field({ label, value, onChange, placeholder, keyboard, secure, multiline }: {
+  label: string; value: string; onChange: (v: string) => void; placeholder?: string; keyboard?: 'numeric' | 'decimal-pad' | 'default'; secure?: boolean; multiline?: boolean;
+}) {
+  const { t, styles } = useToolStyles();
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={styles.label}>{label}</Text>
+      <TextInput
+        style={[styles.input, multiline && { minHeight: 76, textAlignVertical: 'top' }]}
+        value={value}
+        onChangeText={onChange}
+        placeholder={placeholder}
+        placeholderTextColor={t.ink3}
+        keyboardType={keyboard === 'numeric' ? 'number-pad' : keyboard === 'decimal-pad' ? 'decimal-pad' : 'default'}
+        secureTextEntry={secure}
+        multiline={multiline}
+        autoCapitalize="none"
+      />
+    </View>
+  );
+}
+
+function Btn({ label, onPress, tone, busy, small }: { label: string; onPress: () => void; tone?: 'primary' | 'success' | 'danger' | 'ghost'; busy?: boolean; small?: boolean }) {
+  const { t, styles } = useToolStyles();
+  const bg = tone === 'success' ? t.mint : tone === 'danger' ? 'transparent' : tone === 'ghost' ? t.surface : t.accent;
+  const border = tone === 'danger' ? t.danger : tone === 'ghost' ? t.border : bg;
+  const color = tone === 'danger' ? t.danger : tone === 'ghost' ? t.ink2 : tone === 'success' ? '#fff' : t.onAccent;
+  return (
+    <Pressable style={[styles.btn, small && styles.btnSmall, { backgroundColor: bg, borderColor: border }, busy && { opacity: 0.6 }]} disabled={busy} onPress={onPress}>
+      {busy ? <ActivityIndicator color={color} size="small" /> : <Text style={[styles.btnText, small && { fontSize: 12 }, { color }]}>{label}</Text>}
+    </Pressable>
+  );
+}
+
+function Chips({ options, value, onChange }: { options: Array<{ key: string; label: string }>; value: string; onChange: (v: string) => void }) {
+  const { styles } = useToolStyles();
+  return (
+    <View style={styles.chips}>
+      {options.map((o) => (
+        <Pressable key={o.key} style={[styles.chip, value === o.key && styles.chipOn]} onPress={() => onChange(o.key)}>
+          <Text style={[styles.chipText, value === o.key && styles.chipTextOn]}>{o.label}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard
+// ---------------------------------------------------------------------------
+
+function DashboardTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error } = useLoad<Rec>(() => callDesktop('dashboard.summary'));
+  const d = data ?? {};
+  const today = d.today ?? {};
+  const counts = d.counts ?? {};
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Today</Text>
+        <Text style={styles.big}>{money(today.total)}</Text>
+        <Text style={styles.rowMeta}>{Number(today.orders ?? 0)} orders · average {money(today.avgTicket)}</Text>
+        {d.kind === 'cashier' && <Text style={styles.rowMeta}>Cash {money(today.cashSales)} · Other {money(today.nonCashSales)}</Text>}
+      </View>
+      {d.kind === 'business' && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Overview</Text>
+          <Text style={styles.rowMeta}>Staff {counts.staff ?? 0} · Customers {counts.customers ?? 0} · Products {counts.products ?? 0}</Text>
+          <Text style={styles.rowMeta}>Low stock {counts.lowStock ?? 0} · Devices {counts.devices ?? 0}</Text>
+          {(d.lowStockItems ?? []).slice(0, 8).map((it: Rec) => (
+            <Text key={it.id} style={styles.rowMeta}>• {it.name}: {it.qty} {it.unit} left</Text>
+          ))}
+        </View>
+      )}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Recent sales</Text>
+        {(d.recentSales ?? []).length === 0 && <Text style={styles.muted}>No sales yet.</Text>}
+        {(d.recentSales ?? []).slice(0, 12).map((s: Rec) => (
+          <View key={s.id} style={styles.lineRow}>
+            <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{s.receipt_no}</Text><Text style={styles.rowMeta}>{s.cashier_name ?? ''} · {when(s.created_at)}</Text></View>
+            <Text style={styles.rowTitle}>{money(s.total)}</Text>
+          </View>
+        ))}
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// POS
+// ---------------------------------------------------------------------------
+
+function PosTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<{ catalog: Rec; tables: Rec[]; settings: Rec }>(async () => {
+    const [catalog, tables, settings] = await Promise.all([
+      callDesktop<Rec>('catalog.list'), callDesktop<Rec[]>('tables.list'), callDesktop<Rec>('settings.get'),
+    ]);
+    return { catalog, tables, settings };
+  });
+  const [cart, setCart] = useState<Array<{ productId: string; name: string; size?: string; price: number; qty: number }>>([]);
+  const [orderType, setOrderType] = useState('dine_in');
+  const [tableId, setTableId] = useState('');
+  const [payment, setPayment] = useState('cash');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [quote, setQuote] = useState<Rec | null>(null);
+  const [quoting, setQuoting] = useState(false);
+  const [productQuery, setProductQuery] = useState('');
+  const [receipt, setReceipt] = useState<Rec | null>(null);
+
+  const products: Rec[] = data?.catalog.products ?? [];
+  const categories: Rec[] = data?.catalog.categories ?? [];
+  const tables: Rec[] = data?.tables ?? [];
+  const settings: Rec = data?.settings ?? {};
+
+  const priceOf = (p: Rec, size?: string): number => {
+    if (size) {
+      try {
+        const sizes = JSON.parse(String(p.sizes_json ?? '[]')) as Array<{ name: string; price: number }>;
+        const hit = sizes.find((x) => x.name === size);
+        if (hit) return Number(hit.price);
+      } catch { /* ignore */ }
+    }
+    return Number(p.is_special && p.special_price ? p.special_price : p.price) || 0;
+  };
+  const add = (p: Rec, size?: string) => {
+    setCart((list) => {
+      const i = list.findIndex((x) => x.productId === p.id && x.size === size);
+      if (i >= 0) return list.map((x, idx) => (idx === i ? { ...x, qty: Number((x.qty + 1).toFixed(2)) } : x));
+      return [...list, { productId: p.id, name: p.name, size, price: priceOf(p, size), qty: 1 }];
+    });
+  };
+  const bump = (i: number, delta: number) => {
+    setCart((list) => list.map((x, idx) => (idx === i ? { ...x, qty: x.qty + delta } : x)).filter((x) => x.qty > 0));
+  };
+  // The desktop calculates the total (VAT-inclusive prices, specials, sizes and stock rules).
+  useEffect(() => {
+    if (cart.length === 0) {
+      setQuote(null);
+      setQuoting(false);
+      return;
+    }
+    let alive = true;
+    setQuoting(true);
+    const lines = cart.map((x) => ({ productId: x.productId, size: x.size, qty: x.qty }));
+    callDesktop<Rec>('sales.quote', {
+      lines, orderType, tableId: orderType === 'dine_in' && tableId ? tableId : null, customerId: null, deliveryFee: 0,
+    })
+      .then((q) => { if (alive) { setQuote(q); setError(null); } })
+      .catch((e) => { if (alive) { setQuote(null); setError(e instanceof Error ? e.message : 'Could not calculate the total.'); } })
+      .finally(() => { if (alive) setQuoting(false); });
+    return () => { alive = false; };
+  }, [cart, orderType, tableId]);
+
+  const total = Number(quote?.total ?? 0);
+
+  const checkout = async () => {
+    if (cart.length === 0) return setError('Add at least one product to the cart.');
+    if (quoting) return setError('Wait for the desktop to calculate the total.');
+    if (!quote) return setError('The desktop total is not ready yet. Try again.');
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await callDesktop<Rec>('sales.checkout', {
+        lines: cart.map((x) => ({ productId: x.productId, size: x.size, qty: x.qty })),
+        orderType,
+        tableId: orderType === 'dine_in' && tableId ? tableId : null,
+        customerId: null,
+        payments: [{ method: payment, amount: total }],
+        sendToKitchen: true,
+      });
+      setMessage(`Sale ${res.sale?.receipt_no ?? ''} saved. Total ${money(res.sale?.total)}.${res.change ? ` Change ${money(res.change)}.` : ''}`);
+      try { const detail = await callDesktop<Rec>('sales.get', { id: res.sale.id }); setReceipt(detail); } catch { setReceipt(null); }
+      setCart([]);
+      setQuote(null);
+      void reload();
+      void syncLanNow();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Checkout failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      {receipt && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Receipt {receipt.sale?.receipt_no}</Text>
+          <Text style={styles.rowMeta}>Total {money(receipt.sale?.total)} · {receipt.sale?.status}</Text>
+          {(receipt.items ?? []).map((it: Rec) => (
+            <Text key={it.id} style={styles.rowMeta}>{it.name}{it.size ? ` (${it.size})` : ''} · {it.qty} × {money(it.unit_price)} = {money(it.total)}</Text>
+          ))}
+          <View style={styles.rowBtns}>
+            <Btn label="Print / Share" tone="primary" small onPress={async () => {
+              const lines = (receipt.items ?? []).map((it: Rec) => `${it.name}${it.size ? ` (${it.size})` : ''}  ${it.qty} x ${money(it.unit_price)} = ${money(it.total)}`);
+              const text = `Receipt ${receipt.sale?.receipt_no}\nTotal ${money(receipt.sale?.total)}\n\n` + lines.join('\n');
+              try { await Share.share({ message: text, title: `Receipt ${receipt.sale?.receipt_no}` }); } catch { /* ignore */ }
+            }} />
+            <Btn label="Close" tone="ghost" small onPress={() => setReceipt(null)} />
+          </View>
+        </View>
+      )}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Cart · {cart.length === 0 ? money(0) : quoting ? 'Calculating…' : quote ? money(total) : '—'}</Text>
+        {quote && cart.length > 0 && (
+          <Text style={styles.rowMeta}>Subtotal {money(quote.subtotal)} · Discount {money(quote.discount)} · VAT {money(quote.vat)}</Text>
+        )}
+        {cart.length === 0 && <Text style={styles.muted}>Tap a product below to add it.</Text>}
+        {cart.map((x, i) => (
+          <View key={`${x.productId}-${x.size ?? ''}`} style={styles.lineRow}>
+            <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{x.name}{x.size ? ` (${x.size})` : ''}</Text><Text style={styles.rowMeta}>{money(x.price)} each</Text></View>
+            <Pressable style={styles.qtyBtn} onPress={() => bump(i, -1)}><Text style={styles.qtyBtnText}>−</Text></Pressable>
+            <Text style={styles.qtyVal}>{x.qty}</Text>
+            <Pressable style={styles.qtyBtn} onPress={() => bump(i, 1)}><Text style={styles.qtyBtnText}>+</Text></Pressable>
+          </View>
+        ))}
+        <Text style={styles.label}>Order type</Text>
+        <Chips options={ORDER_TYPES} value={orderType} onChange={setOrderType} />
+        {orderType === 'dine_in' && tables.length > 0 && (
+          <>
+            <Text style={styles.label}>Table (optional)</Text>
+            <Chips options={[{ key: '', label: 'None' }, ...tables.map((x) => ({ key: String(x.id), label: String(x.name) }))]} value={tableId} onChange={setTableId} />
+          </>
+        )}
+        <Text style={styles.label}>Payment</Text>
+        <Chips options={PAYMENTS} value={payment} onChange={setPayment} />
+        <Btn label={quoting && cart.length > 0 ? 'Calculating total…' : 'Charge & save sale'} tone="success" busy={busy} onPress={() => void checkout()} />
+      </View>
+      <View style={styles.card}>
+        <Field label="Search products" value={productQuery} onChange={setProductQuery} placeholder="Type part of the name…" />
+      </View>
+      {categories.map((c: Rec) => {
+        const q = productQuery.trim().toLowerCase();
+        const list = products.filter((p) => p.category_id === c.id && p.available !== 0 && (!q || String(p.name).toLowerCase().includes(q)));
+        if (list.length === 0) return null;
+        return (
+          <View key={c.id} style={styles.card}>
+            <Text style={styles.cardTitle}>{c.name}</Text>
+            <View style={styles.chips}>
+              {list.map((p) => (
+                <Pressable key={p.id} style={styles.chip} onPress={() => add(p)}>
+                  <Text style={styles.chipText}>{p.name} · {money(priceOf(p))}</Text>
+                </Pressable>
+              ))}
+            </View>
+          </View>
+        );
+      })}
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Sales
+// ---------------------------------------------------------------------------
+
+function SalesTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<Rec[]>(() => callDesktop('sales.list', {}));
+  const [saleId, setSaleId] = useState('');
+  const [reason, setReason] = useState('');
+  const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [detail, setDetail] = useState<Rec | null>(null);
+  const act = async (kind: 'voidSale' | 'refund') => {
+    if (!saleId) return setError('Choose a sale first.');
+    if (!reason.trim() || !/^\d{4,6}$/.test(pin)) return setError('Enter the reason and a 4 to 6 digit manager PIN.');
+    setBusy(true); setError(null); setMessage(null);
+    try {
+      await callDesktop(`sales.${kind}`, { id: saleId, reason: reason.trim(), pin });
+      setMessage(kind === 'refund' ? 'Sale refunded.' : 'Sale voided.');
+      setSaleId(''); setReason(''); setPin('');
+      await reload();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Action failed.'); } finally { setBusy(false); }
+  };
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Void or refund</Text>
+        <Text style={styles.rowMeta}>Tap a sale below to select it, then enter a reason and a manager PIN.</Text>
+        <Field label="Selected sale" value={saleId} onChange={setSaleId} placeholder="Tap a sale in the list" />
+        <Field label="Reason" value={reason} onChange={setReason} placeholder="e.g. Wrong order" />
+        <Field label="Manager PIN" value={pin} onChange={(v) => setPin(v.replace(/\D/g, ''))} keyboard="numeric" secure />
+        <View style={styles.rowBtns}>
+          <Btn label="Void sale" tone="danger" small busy={busy} onPress={() => void act('voidSale')} />
+          <Btn label="Refund sale" tone="primary" small busy={busy} onPress={() => void act('refund')} />
+        </View>
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Recent sales</Text>
+        {(data ?? []).length === 0 && <Text style={styles.muted}>No sales yet.</Text>}
+        {(data ?? []).slice(0, 60).map((s) => (
+          <View key={s.id} style={[styles.lineRow, saleId === s.id && styles.rowOn]}>
+            <Pressable style={{ flex: 1 }} onPress={() => setSaleId(s.id)}>
+              <Text style={styles.rowTitle}>{s.receipt_no}</Text>
+              <Text style={styles.rowMeta}>{s.customer_name ?? 'Walk-in'} · {s.cashier_name} · {when(s.created_at)} · {s.status}</Text>
+            </Pressable>
+            <Text style={styles.rowTitle}>{money(s.total)}</Text>
+            <View style={{ flexDirection: 'row', gap: 6, marginLeft: 8 }}>
+              <Btn label="Details" tone="ghost" small onPress={async () => {
+                try { setDetail(await callDesktop<Rec>('sales.get', { id: s.id })); } catch (e) { setError(e instanceof Error ? e.message : 'Could not load sale.'); }
+              }} />
+              <Btn label="Print" tone="primary" small onPress={async () => {
+                try {
+                  const d = await callDesktop<Rec>('sales.get', { id: s.id });
+                  const lines = (d.items ?? []).map((it: Rec) => `${it.name}${it.size ? ` (${it.size})` : ''}  ${it.qty} x ${money(it.unit_price)} = ${money(it.total)}`);
+                  const text = `Receipt ${d.sale?.receipt_no}\nTotal ${money(d.sale?.total)}\n\n` + lines.join('\n');
+                  await Share.share({ message: text, title: `Receipt ${d.sale?.receipt_no}` });
+                } catch (e) { setError(e instanceof Error ? e.message : 'Could not load receipt.'); }
+              }} />
+            </View>
+          </View>
+        ))}
+        {detail && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Sale details · {detail.sale?.receipt_no}</Text>
+            {(detail.items ?? []).map((it: Rec) => (
+              <Text key={it.id} style={styles.rowMeta}>{it.name}{it.size ? ` (${it.size})` : ''} · {it.qty} × {money(it.unit_price)} = {money(it.total)}</Text>
+            ))}
+            <Text style={styles.rowTitle}>Total {money(detail.sale?.total)}</Text>
+            <Btn label="Close" tone="ghost" small onPress={() => setDetail(null)} />
+          </View>
+        )}
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Menu
+// ---------------------------------------------------------------------------
+
+function MenuTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<Rec>(() => callDesktop('catalog.list'));
+  const [catName, setCatName] = useState('');
+  const [editingProductId, setEditingProductId] = useState('');
+  const [name, setName] = useState('');
+  const [price, setPrice] = useState('');
+  const [cost, setCost] = useState('');
+  const [categoryId, setCategoryId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const categories: Rec[] = data?.categories ?? [];
+  const products: Rec[] = data?.products ?? [];
+
+  const addCategory = async () => {
+    if (!catName.trim()) return setError('Enter a category name.');
+    setBusy(true); setError(null);
+    try { await callDesktop('catalog.saveCategory', { name: catName.trim(), color: '#f4a732', sort: categories.length }); setCatName(''); setMessage('Category saved.'); await reload(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not save category.'); } finally { setBusy(false); }
+  };
+  const addProduct = async () => {
+    if (!name.trim() || !Number.isFinite(Number(price)) || Number(price) <= 0) return setError('Enter a product name and price.');
+    setBusy(true); setError(null);
+    try {
+      await callDesktop('catalog.saveProduct', {
+        id: editingProductId || undefined,
+        name: name.trim(), categoryId: categoryId || categories[0]?.id || null, sku: '', price: Number(price), cost: Number(cost) || 0,
+        sizes: [], image: '', available: true, isSpecial: false, specialPrice: null, stockItemId: null,
+      });
+      setName(''); setPrice(''); setCost(''); setEditingProductId(''); setMessage('Product saved.'); await reload();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save product.'); } finally { setBusy(false); }
+  };
+  const removeProduct = async (id: string) => {
+    setBusy(true); setError(null);
+    try { await callDesktop('catalog.deleteProduct', { id }); await reload(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not remove product.'); } finally { setBusy(false); }
+  };
+  const removeCategory = async (id: string) => {
+    setBusy(true); setError(null);
+    try { await callDesktop('catalog.deleteCategory', { id }); await reload(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not remove category.'); } finally { setBusy(false); }
+  };
+  const editProduct = (p: Rec) => {
+    setEditingProductId(String(p.id));
+    setName(String(p.name ?? ''));
+    setPrice(String(p.price ?? ''));
+    setCost(String(p.cost ?? ''));
+    setCategoryId(String(p.category_id ?? ''));
+  };
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Add category</Text>
+        <Field label="Category name" value={catName} onChange={setCatName} placeholder="e.g. Desserts" />
+        <Btn label="Save category" tone="success" busy={busy} onPress={() => void addCategory()} />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>{editingProductId ? 'Edit product' : 'Add product'}</Text>
+        <Field label="Product name" value={name} onChange={setName} />
+        <View style={styles.twoCols}>
+          <View style={{ flex: 1 }}><Field label="Price" value={price} onChange={setPrice} keyboard="decimal-pad" /></View>
+          <View style={{ flex: 1 }}><Field label="Cost" value={cost} onChange={setCost} keyboard="decimal-pad" /></View>
+        </View>
+        <Text style={styles.label}>Category</Text>
+        <Chips options={categories.map((c) => ({ key: String(c.id), label: String(c.name) }))} value={categoryId || String(categories[0]?.id ?? '')} onChange={setCategoryId} />
+        <Btn label={editingProductId ? 'Update product' : 'Save product'} tone="success" busy={busy} onPress={() => void addProduct()} />
+        {editingProductId && <Btn label="Cancel edit" tone="ghost" small busy={busy} onPress={() => { setEditingProductId(''); setName(''); setPrice(''); setCost(''); }} />}
+      </View>
+      {categories.map((c) => (
+        <View key={c.id} style={styles.card}>
+          <View style={styles.lineRow}>
+            <Text style={styles.cardTitle}>{c.name}</Text>
+            <Btn label="Remove category" tone="danger" small busy={busy} onPress={() => void removeCategory(String(c.id))} />
+          </View>
+          {products.filter((p) => p.category_id === c.id).map((p) => (
+            <View key={p.id} style={styles.lineRow}>
+              <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{p.name}</Text><Text style={styles.rowMeta}>{money(p.price)} · cost {money(p.cost)}</Text></View>
+              <Btn label="Edit" tone="primary" small busy={busy} onPress={() => void editProduct(p)} />
+              <Btn label="Remove" tone="danger" small busy={busy} onPress={() => void removeProduct(String(p.id))} />
+            </View>
+          ))}
+          {products.filter((p) => p.category_id === c.id).length === 0 && <Text style={styles.muted}>No products in this category.</Text>}
+        </View>
+      ))}
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Customers
+// ---------------------------------------------------------------------------
+
+function CustomersTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<Rec[]>(() => callDesktop('customers.list', {}));
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const add = async () => {
+    if (!name.trim()) return setError('Enter the customer name.');
+    setBusy(true); setError(null);
+    try { await callDesktop('customers.save', { name: name.trim(), phone: phone.trim() }); setName(''); setPhone(''); setMessage('Customer saved.'); await reload(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not save customer.'); } finally { setBusy(false); }
+  };
+  const remove = async (id: string) => {
+    setBusy(true); setError(null);
+    try { await callDesktop('customers.delete', { id }); await reload(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not remove customer.'); } finally { setBusy(false); }
+  };
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Add customer</Text>
+        <Field label="Name" value={name} onChange={setName} />
+        <Field label="Phone" value={phone} onChange={setPhone} keyboard="numeric" />
+        <Btn label="Save customer" tone="success" busy={busy} onPress={() => void add()} />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Customers · {(data ?? []).length}</Text>
+        {(data ?? []).map((c) => (
+          <View key={c.id} style={styles.lineRow}>
+            <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{c.name}</Text><Text style={styles.rowMeta}>{c.code} · {c.phone || 'no phone'} · cashback {money(c.cashback_balance)}</Text></View>
+            <Btn label="Remove" tone="danger" small busy={busy} onPress={() => void remove(String(c.id))} />
+          </View>
+        ))}
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Expenses
+// ---------------------------------------------------------------------------
+
+function ExpensesTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<Rec[]>(() => callDesktop('expenses.list', {}));
+  const [category, setCategory] = useState('');
+  const [description, setDescription] = useState('');
+  const [amount, setAmount] = useState('');
+  const [method, setMethod] = useState('cash');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const add = async () => {
+    if (!category.trim() || !Number.isFinite(Number(amount)) || Number(amount) <= 0) return setError('Enter a category and an amount greater than zero.');
+    setBusy(true); setError(null);
+    try {
+      await callDesktop('expenses.save', { category: category.trim(), description: description.trim(), amount: Number(amount), method, date: todayKey() });
+      setCategory(''); setDescription(''); setAmount(''); setMessage('Expense saved.'); await reload();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save expense.'); } finally { setBusy(false); }
+  };
+  const remove = async (id: string) => {
+    setBusy(true); setError(null);
+    try { await callDesktop('expenses.delete', { id }); await reload(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not remove expense.'); } finally { setBusy(false); }
+  };
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Record expense</Text>
+        <Field label="Category" value={category} onChange={setCategory} placeholder="e.g. Gas, Market" />
+        <Field label="Description" value={description} onChange={setDescription} />
+        <Field label="Amount" value={amount} onChange={setAmount} keyboard="decimal-pad" />
+        <Text style={styles.label}>Method</Text>
+        <Chips options={PAYMENTS} value={method} onChange={setMethod} />
+        <Btn label="Save expense" tone="success" busy={busy} onPress={() => void add()} />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Recent expenses</Text>
+        {(data ?? []).length === 0 && <Text style={styles.muted}>No expenses yet.</Text>}
+        {(data ?? []).slice(0, 60).map((e) => (
+          <View key={e.id} style={styles.lineRow}>
+            <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{e.category} · {money(e.amount)}</Text><Text style={styles.rowMeta}>{e.description || '—'} · {e.method} · {e.date}</Text></View>
+            <Btn label="Remove" tone="danger" small busy={busy} onPress={() => void remove(String(e.id))} />
+          </View>
+        ))}
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Tables
+// ---------------------------------------------------------------------------
+
+function TablesTool(_: ToolProps) {
+  const { t, styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<Rec[]>(() => callDesktop('tables.list'));
+  const [name, setName] = useState('');
+  const [seats, setSeats] = useState('4');
+  const [busy, setBusy] = useState(false);
+  const add = async () => {
+    if (!name.trim()) return setError('Enter the table name.');
+    setBusy(true); setError(null);
+    try { await callDesktop('tables.save', { name: name.trim(), seats: Number(seats) || 4, status: 'available' }); setName(''); await reload(); void syncLanNow(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not save table.'); } finally { setBusy(false); }
+  };
+  const setStatus = async (id: string, status: string) => {
+    setBusy(true); setError(null);
+    try { await callDesktop('tables.setStatus', { id, status }); await reload(); void syncLanNow(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not change table.'); } finally { setBusy(false); }
+  };
+  const remove = async (id: string) => {
+    setBusy(true); setError(null);
+    try { await callDesktop('tables.delete', { id }); await reload(); void syncLanNow(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not remove table.'); } finally { setBusy(false); }
+  };
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Add table</Text>
+        <View style={styles.twoCols}>
+          <View style={{ flex: 1 }}><Field label="Name" value={name} onChange={setName} /></View>
+          <View style={{ width: 90 }}><Field label="Seats" value={seats} onChange={setSeats} keyboard="numeric" /></View>
+        </View>
+        <Btn label="Save table" tone="success" busy={busy} onPress={() => void add()} />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Tables</Text>
+        {(data ?? []).map((tb) => (
+          <View key={tb.id} style={{ paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.inputBorder }}>
+            <View style={styles.lineRow}>
+              <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{tb.name}</Text><Text style={styles.rowMeta}>{tb.seats} seats · {tb.status}</Text></View>
+              <Btn label="Remove" tone="danger" small busy={busy} onPress={() => void remove(String(tb.id))} />
+            </View>
+            <Chips options={[{ key: 'available', label: 'Available' }, { key: 'occupied', label: 'Occupied' }, { key: 'reserved', label: 'Reserved' }]} value={String(tb.status)} onChange={(v) => void setStatus(String(tb.id), v)} />
+          </View>
+        ))}
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Stock manager
+// ---------------------------------------------------------------------------
+
+function StockTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<Rec>(() => callDesktop('inventory.list'));
+  const [itemId, setItemId] = useState('');
+  const [qty, setQty] = useState('');
+  const [reason, setReason] = useState('');
+  const [type, setType] = useState('in');
+  const [area, setArea] = useState('Store');
+  const [newName, setNewName] = useState('');
+  const [newUnit, setNewUnit] = useState('pcs');
+  const [newQty, setNewQty] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const items: Rec[] = data?.items ?? [];
+  const removeItem = async (id: string) => {
+    setBusy(true); setError(null);
+    try { await callDesktop('inventory.deleteItem', { id }); await reload(); void syncLanNow(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not remove item.'); } finally { setBusy(false); }
+  };
+  const adjust = async () => {
+    if (!itemId || !Number.isFinite(Number(qty)) || Number(qty) <= 0) return setError('Choose an item and enter a quantity greater than zero.');
+    setBusy(true); setError(null);
+    try {
+      await callDesktop('inventory.adjust', { itemId, type, qty: Number(qty), reason: reason.trim() || 'Phone adjustment', area });
+      setQty(''); setReason(''); setMessage('Stock saved.'); await reload(); void syncLanNow();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save stock.'); } finally { setBusy(false); }
+  };
+  const addItem = async () => {
+    if (!newName.trim() || !Number.isFinite(Number(newQty))) return setError('Enter item name and quantity.');
+    setBusy(true); setError(null);
+    try {
+      await callDesktop('inventory.saveItem', { name: newName.trim(), unit: newUnit.trim() || 'pcs', qty: Number(newQty) || 0, cost: 0, lowStock: 0, expiryDate: null, area });
+      setNewName(''); setNewQty(''); setMessage('Item saved.'); await reload(); void syncLanNow();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save item.'); } finally { setBusy(false); }
+  };
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Stock movement</Text>
+        <Text style={styles.label}>Item</Text>
+        <Chips options={items.map((i) => ({ key: String(i.id), label: `${i.name} (${i.qty} ${i.unit})` }))} value={itemId} onChange={setItemId} />
+        <Text style={styles.label}>Type</Text>
+        <Chips options={[{ key: 'in', label: 'Stock in' }, { key: 'out', label: 'Stock out' }, { key: 'waste', label: 'Waste' }, { key: 'adjust', label: 'Adjust' }]} value={type} onChange={setType} />
+        <View style={styles.twoCols}>
+          <View style={{ flex: 1 }}><Field label="Quantity" value={qty} onChange={setQty} keyboard="decimal-pad" /></View>
+          <View style={{ flex: 1 }}><Field label="Reason" value={reason} onChange={setReason} /></View>
+        </View>
+        <Text style={styles.label}>Area</Text>
+        <Chips options={STOCK_AREAS.map((a) => ({ key: a, label: a }))} value={area} onChange={setArea} />
+        <Btn label="Save stock movement" tone="success" busy={busy} onPress={() => void adjust()} />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Add new item</Text>
+        <Field label="Name" value={newName} onChange={setNewName} />
+        <View style={styles.twoCols}>
+          <View style={{ flex: 1 }}><Field label="Unit" value={newUnit} onChange={setNewUnit} /></View>
+          <View style={{ flex: 1 }}><Field label="Opening qty" value={newQty} onChange={setNewQty} keyboard="decimal-pad" /></View>
+        </View>
+        <Btn label="Save item" tone="success" busy={busy} onPress={() => void addItem()} />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Stock items · {items.length}</Text>
+        {items.map((i) => (
+          <View key={i.id} style={styles.lineRow}>
+            <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{i.name}</Text><Text style={styles.rowMeta}>{i.area} · low {i.low_stock} {i.unit}</Text></View>
+            <Text style={styles.rowTitle}>{i.qty} {i.unit}</Text>
+            <Btn label="Remove" tone="danger" small busy={busy} onPress={() => void removeItem(String(i.id))} />
+          </View>
+        ))}
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Staff shifts (board + assign)
+// ---------------------------------------------------------------------------
+
+function ShiftsTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<{ board: Rec; staff: Rec[] }>(async () => {
+    const [board, staff] = await Promise.all([
+      callDesktop<Rec>('shifts.board', { from: todayKey(), to: todayKey(7) }),
+      callDesktop<Rec>('staff.list'),
+    ]);
+    return { board, staff: staff.staff ?? [] };
+  });
+  const [userId, setUserId] = useState('');
+  const [date, setDate] = useState(todayKey());
+  const [start, setStart] = useState('09:00');
+  const [end, setEnd] = useState('17:00');
+  const [position, setPosition] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const staff: Rec[] = data?.staff ?? [];
+  const board: Rec = data?.board ?? {};
+  const assign = async () => {
+    if (!userId) return setError('Choose a staff member.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) return setError('Use date YYYY-MM-DD and times HH:MM.');
+    setBusy(true); setError(null);
+    try {
+      await callDesktop('shifts.save', { userId, date, startTime: start, endTime: end, position: position.trim(), note: '' });
+      setMessage('Shift saved.'); await reload(); void syncLanNow();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save shift.'); } finally { setBusy(false); }
+  };
+  const cancel = async (id: string) => {
+    setBusy(true); setError(null);
+    try { await callDesktop('shifts.cancel', { id }); await reload(); void syncLanNow(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not cancel shift.'); } finally { setBusy(false); }
+  };
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Assign shift</Text>
+        <Text style={styles.label}>Staff</Text>
+        <Chips options={staff.map((s) => ({ key: String(s.id), label: String(s.name) }))} value={userId} onChange={setUserId} />
+        <View style={styles.twoCols}>
+          <View style={{ flex: 1.4 }}><Field label="Date (YYYY-MM-DD)" value={date} onChange={setDate} /></View>
+          <View style={{ flex: 1 }}><Field label="Start" value={start} onChange={setStart} /></View>
+          <View style={{ flex: 1 }}><Field label="End" value={end} onChange={setEnd} /></View>
+        </View>
+        <Field label="Position (optional)" value={position} onChange={setPosition} />
+        <Btn label="Save shift" tone="success" busy={busy} onPress={() => void assign()} />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Shifts this week</Text>
+        {(board.shifts ?? []).length === 0 && <Text style={styles.muted}>No shifts in this period.</Text>}
+        {(board.shifts ?? []).map((s: Rec) => (
+          <View key={s.id} style={styles.lineRow}>
+            <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{s.staff_name} · {s.shift_date}</Text><Text style={styles.rowMeta}>{s.start_time}–{s.end_time} · {s.position || 'Shift'} · {s.status}</Text></View>
+            {s.status === 'scheduled' && <Btn label="Cancel" tone="danger" small busy={busy} onPress={() => void cancel(String(s.id))} />}
+          </View>
+        ))}
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>On duty now</Text>
+        {(board.onDuty ?? []).length === 0 && <Text style={styles.muted}>No one is clocked in now.</Text>}
+        {(board.onDuty ?? []).map((r: Rec) => (
+          <Text key={r.id} style={styles.rowMeta}>• {r.staff_name} · in {when(r.clock_in_at)}</Text>
+        ))}
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Chat
+// ---------------------------------------------------------------------------
+
+function ChatTool(_: ToolProps) {
+  const { t, styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<Rec>(() => callDesktop('chat.list'));
+  const [body, setBody] = useState('');
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (!body.trim()) return;
+    setBusy(true); setError(null);
+    try { await callDesktop('chat.send', { body: body.trim() }); setBody(''); await reload(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not send message.'); } finally { setBusy(false); }
+  };
+  const messages: Rec[] = data?.messages ?? [];
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Team chat</Text>
+        {messages.length === 0 && <Text style={styles.muted}>No messages yet.</Text>}
+        {messages.slice(-40).map((m) => (
+          <View key={m.id} style={{ paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: t.inputBorder }}>
+            <Text style={styles.rowTitle}>{m.from_name} <Text style={styles.rowMeta}>· {when(m.created_at)}</Text></Text>
+            <Text style={styles.chatText}>{m.body}</Text>
+          </View>
+        ))}
+        <Field label="New message" value={body} onChange={setBody} multiline />
+        <Btn label="Send message" tone="success" busy={busy} onPress={() => void send()} />
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Staff & devices
+// ---------------------------------------------------------------------------
+
+function StaffTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<{ staff: Rec[]; devices: Rec[] }>(() => callDesktop('staff.list'));
+  const [name, setName] = useState('');
+  const [username, setUsername] = useState('');
+  const [role, setRole] = useState('cashier');
+  const [phone, setPhone] = useState('');
+  const [pin, setPin] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const staff: Rec[] = data?.staff ?? [];
+  const devices: Rec[] = data?.devices ?? [];
+  const add = async () => {
+    if (!name.trim() || !/^[a-z0-9._-]{3,}$/.test(username.trim().toLowerCase())) return setError('Enter a name and a username (3+ letters, numbers or . _ -).');
+    if (!/^\d{4,6}$/.test(pin)) return setError('Set a 4 to 6 digit PIN.');
+    setBusy(true); setError(null);
+    try {
+      await callDesktop('staff.save', { name: name.trim(), username: username.trim().toLowerCase(), role, phone: phone.trim(), pin, active: true });
+      setName(''); setUsername(''); setPhone(''); setPin(''); setMessage('Staff member saved.'); await reload(); void syncLanNow();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save staff.'); } finally { setBusy(false); }
+  };
+  const remove = async (id: string) => {
+    setBusy(true); setError(null);
+    try { await callDesktop('staff.delete', { id }); await reload(); void syncLanNow(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not remove staff.'); } finally { setBusy(false); }
+  };
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Add staff</Text>
+        <Field label="Full name" value={name} onChange={setName} />
+        <Field label="Username" value={username} onChange={setUsername} />
+        <Text style={styles.label}>Role</Text>
+        <Chips options={ROLE_OPTIONS.map((r) => ({ key: r, label: roleLabel(r) }))} value={role} onChange={setRole} />
+        <View style={styles.twoCols}>
+          <View style={{ flex: 1 }}><Field label="Phone" value={phone} onChange={setPhone} keyboard="numeric" /></View>
+          <View style={{ flex: 1 }}><Field label="PIN (4–6 digits)" value={pin} onChange={(v) => setPin(v.replace(/\D/g, ''))} keyboard="numeric" secure /></View>
+        </View>
+        <Btn label="Save staff" tone="success" busy={busy} onPress={() => void add()} />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Staff accounts · {staff.length}</Text>
+        {staff.map((u) => (
+          <View key={u.id} style={styles.lineRow}>
+            <View style={{ flex: 1 }}><Text style={styles.rowTitle}>{u.name}</Text><Text style={styles.rowMeta}>{roleLabel(u.role)} · {u.username} · {u.active ? 'Active' : 'Disabled'}</Text></View>
+            {u.role !== 'dev' && <Btn label="Remove" tone="danger" small busy={busy} onPress={() => void remove(String(u.id))} />}
+          </View>
+        ))}
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Linked devices · {devices.length}</Text>
+        {devices.map((d) => (
+          <Text key={d.id} style={styles.rowMeta}>• {d.name} ({d.kind}) · last sync {d.last_sync_at ? when(d.last_sync_at) : 'never'}</Text>
+        ))}
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Reports
+// ---------------------------------------------------------------------------
+
+function ReportsTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const [report, setReport] = useState('sales_summary');
+  const [from, setFrom] = useState(todayKey());
+  const [to, setTo] = useState(todayKey());
+  const [result, setResult] = useState<Rec | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = async () => {
+    setLoading(true); setError(null);
+    try { setResult(await callDesktop<Rec>('reports.run', { report, from, to })); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not run the report.'); } finally { setLoading(false); }
+  };
+  useEffect(() => { void run(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [report]);
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Report</Text>
+        <Chips options={REPORT_KINDS} value={report} onChange={setReport} />
+        <Text style={styles.rowMeta}>Only completed (non‑voided, non‑refunded) sales are counted. Developer sales are hidden. Item revenue is before sale discounts.</Text>
+        <View style={styles.twoCols}>
+          <View style={{ flex: 1 }}><Field label="From (YYYY-MM-DD)" value={from} onChange={setFrom} /></View>
+          <View style={{ flex: 1 }}><Field label="To (YYYY-MM-DD)" value={to} onChange={setTo} /></View>
+        </View>
+        <Btn label="Run report" tone="primary" busy={loading} onPress={() => void run()} />
+      </View>
+      {result && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>{result.title}</Text>
+          {(result.summary ?? []).map((s: Rec, i: number) => (
+            <View key={i} style={styles.lineRow}><Text style={styles.rowMeta}>{s.label}</Text><Text style={styles.rowTitle}>{s.value}</Text></View>
+          ))}
+          {(result.columns ?? []).length > 0 && (
+            <Text style={[styles.rowMeta, { marginTop: 8, fontWeight: '700' }]}>{result.columns.join(' · ')}</Text>
+          )}
+          {(result.rows ?? []).slice(0, 100).map((row: unknown[], i: number) => (
+            <Text key={i} style={styles.reportRow}>{row.map((c) => String(c ?? '')).join(' · ')}</Text>
+          ))}
+          {(result.rows ?? []).length === 0 && <Text style={styles.muted}>No data in this period.</Text>}
+        </View>
+      )}
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Restaurant settings
+// ---------------------------------------------------------------------------
+
+function SettingsTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<Rec>(() => callDesktop('settings.get'));
+  const [form, setForm] = useState<Rec>({});
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [managerPin, setManagerPin] = useState('');
+  useEffect(() => { if (data) setForm(data); }, [data]);
+  const save = async () => {
+    setBusy(true); setError(null);
+    try {
+      await callDesktop('settings.save', {
+        restaurant_name: form.restaurant_name ?? '', restaurant_phone: form.restaurant_phone ?? '', restaurant_address: form.restaurant_address ?? '',
+        currency_symbol: form.currency_symbol ?? '₦', vat_rate: Number(form.vat_rate) || 0, receipt_footer: form.receipt_footer ?? '', kitchen_sections: form.kitchen_sections ?? '',
+      });
+      setMessage('Settings saved.'); await reload();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save settings.'); } finally { setBusy(false); }
+  };
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Restaurant profile</Text>
+        <Field label="Restaurant name" value={String(form.restaurant_name ?? '')} onChange={(v) => setForm({ ...form, restaurant_name: v })} />
+        <Field label="Phone" value={String(form.restaurant_phone ?? '')} onChange={(v) => setForm({ ...form, restaurant_phone: v })} />
+        <Field label="Address" value={String(form.restaurant_address ?? '')} onChange={(v) => setForm({ ...form, restaurant_address: v })} />
+        <View style={styles.twoCols}>
+          <View style={{ flex: 1 }}><Field label="Currency symbol" value={String(form.currency_symbol ?? '')} onChange={(v) => setForm({ ...form, currency_symbol: v })} /></View>
+          <View style={{ flex: 1 }}><Field label="VAT rate (%)" value={String(form.vat_rate ?? '')} onChange={(v) => setForm({ ...form, vat_rate: v })} keyboard="decimal-pad" /></View>
+        </View>
+        <Field label="Kitchen sections (comma separated)" value={String(form.kitchen_sections ?? '')} onChange={(v) => setForm({ ...form, kitchen_sections: v })} />
+        <Field label="Receipt footer" value={String(form.receipt_footer ?? '')} onChange={(v) => setForm({ ...form, receipt_footer: v })} multiline />
+        <Btn label="Save settings" tone="success" busy={busy} onPress={() => void save()} />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Manager PIN (void / refund)</Text>
+        <Text style={styles.rowMeta}>Set a PIN only the manager knows. Leave empty to allow any admin or manager staff PIN.</Text>
+        <Field label="New manager PIN (4 to 6 digits)" value={managerPin} onChange={(v) => setManagerPin(v.replace(/\D/g, ''))} keyboard="numeric" secure />
+        <Btn label="Save manager PIN" tone="primary" busy={busy} onPress={async () => {
+          if (managerPin && !/^\d{4,6}$/.test(managerPin)) return setError('Manager PIN must be 4 to 6 digits.');
+          setBusy(true); setError(null);
+          try {
+            await callDesktop('settings.save', { manager_pin: managerPin });
+            setManagerPin(''); setMessage('Manager PIN updated.'); await reload();
+          } catch (e) { setError(e instanceof Error ? e.message : 'Could not save manager PIN.'); } finally { setBusy(false); }
+        }} />
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// License
+// ---------------------------------------------------------------------------
+
+function LicenseTool(_: ToolProps) {
+  const { styles } = useToolStyles();
+  const { data, loading, error, reload, setError } = useLoad<Rec>(() => callDesktop('license.status'));
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const activate = async () => {
+    if (!code.trim()) return setError('Enter the renewal code.');
+    setBusy(true); setError(null);
+    try { await callDesktop('license.activate', { code: code.trim() }); setCode(''); setMessage('License updated.'); await reload(); void syncLanNow(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Could not activate the code.'); } finally { setBusy(false); }
+  };
+  const pay = async (months: number) => {
+    setBusy(true); setError(null); setMessage(null);
+    try {
+      const res = await callDesktop<Rec>('license.startPayment', { months });
+      if (res?.link) await Linking.openURL(String(res.link));
+      setMessage(`Payment page opened. After you pay, verify the payment with reference ${res.tx_ref ?? ''} in the desktop app or here.`);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not start payment.'); } finally { setBusy(false); }
+  };
+  const d = data ?? {};
+  return (
+    <Body loading={loading} error={error} t={useTheme().theme}>
+      {message && <View style={styles.okBox}><Text style={styles.okText}>{message}</Text></View>}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>License status</Text>
+        <Text style={styles.rowTitle}>{String(d.state ?? '—')}</Text>
+        <Text style={styles.rowMeta}>Plan: {String(d.plan ?? '—')} · Expires: {d.expiresAt ? when(d.expiresAt) : '—'}</Text>
+        <Text style={styles.rowMeta}>Days left: {String(d.daysLeft ?? '—')}</Text>
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Enter renewal code</Text>
+        <Field label="Renewal code" value={code} onChange={setCode} placeholder="mfl1…" />
+        <Btn label="Activate code" tone="success" busy={busy} onPress={() => void activate()} />
+      </View>
+      {Array.isArray(d.plans) && d.plans.length > 0 && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Renew online</Text>
+          {(d.plans as Rec[]).map((p) => (
+            <View key={String(p.months)} style={styles.lineRow}>
+              <Text style={styles.rowTitle}>{p.months} month{p.months === 1 ? '' : 's'} · {money(p.price_ngn)}</Text>
+              <Btn label="Pay" tone="primary" small busy={busy} onPress={() => void pay(Number(p.months))} />
+            </View>
+          ))}
+        </View>
+      )}
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Developer tools
+// ---------------------------------------------------------------------------
+
+function DeveloperTool({ staff }: ToolProps) {
+  const { styles } = useToolStyles();
+  const [sql, setSql] = useState('');
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  if (staff.role !== 'dev') {
+    return <View style={{ padding: 20 }}><Text style={styles.muted}>Only the developer account can open these tools.</Text></View>;
+  }
+  const run = async () => {
+    if (!sql.trim()) return setError('Enter a SQL statement.');
+    setBusy(true); setError(null);
+    try { setResult(JSON.stringify(await callDesktop('dev.sql', { sql: sql.trim() }), null, 2)); }
+    catch (e) { setError(e instanceof Error ? e.message : 'Statement failed.'); } finally { setBusy(false); }
+  };
+  return (
+    <Body loading={false} error={error} t={useTheme().theme}>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>SQL console (desktop database)</Text>
+        <Text style={styles.rowMeta}>Read or change any table on the admin computer. Developer actions are hidden from the audit log.</Text>
+        <Field label="SQL statement" value={sql} onChange={setSql} placeholder="SELECT id, name, role FROM users;" multiline />
+        <Btn label="Run statement" tone="primary" busy={busy} onPress={() => void run()} />
+        {result && <Text style={styles.codeText}>{result}</Text>}
+      </View>
+    </Body>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Styles
+// ---------------------------------------------------------------------------
+
+function makeStyles(theme: AppTheme) {
+  return StyleSheet.create({
+    wrap: { paddingHorizontal: 14, paddingBottom: 28, gap: 8 },
+    center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
+    muted: { fontSize: 12.5, color: theme.ink3, lineHeight: 18 },
+    source: { fontSize: 11.5, color: theme.ink3, marginBottom: 4, lineHeight: 16 },
+    warnCard: { backgroundColor: `${theme.danger}14`, borderRadius: theme.radiusSm, padding: 12, borderWidth: 1, borderColor: `${theme.danger}44`, marginBottom: 4 },
+    warnTitle: { fontSize: 13.5, fontWeight: '800', color: theme.danger },
+    warnText: { fontSize: 12, color: theme.ink2, marginTop: 2, lineHeight: 17 },
+    toolRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: theme.glassStrong, borderRadius: theme.radiusSm, padding: 14, borderWidth: 1, borderColor: theme.border, marginBottom: 8 },
+    rowTitle: { fontSize: 14, fontWeight: '700', color: theme.ink },
+    rowMeta: { fontSize: 11.5, color: theme.ink3, marginTop: 2, lineHeight: 16 },
+    chev: { fontSize: 22, color: theme.ink3 },
+    subHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, paddingBottom: 8, gap: 8 },
+    subTitle: { fontSize: 16, fontWeight: '800', color: theme.ink, flex: 1, textAlign: 'center' },
+    backBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: theme.pill, backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border },
+    backText: { fontSize: 13, fontWeight: '800', color: theme.ink2 },
+    card: { backgroundColor: theme.glassStrong, borderRadius: theme.radius, padding: 16, borderWidth: 1, borderColor: theme.border, shadowColor: theme.shadow, shadowOpacity: 0.12, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 3 },
+    cardTitle: { fontSize: 15.5, fontWeight: '800', color: theme.ink, marginBottom: 6 },
+    big: { fontSize: 26, fontWeight: '800', color: theme.ink },
+    label: { fontSize: 12, fontWeight: '700', color: theme.ink2, marginTop: 8, marginBottom: 4 },
+    input: { backgroundColor: theme.inputBg, borderRadius: theme.radiusSm, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14.5, color: theme.ink, borderWidth: 1, borderColor: theme.inputBorder },
+    twoCols: { flexDirection: 'row', gap: 8 },
+    rowBtns: { flexDirection: 'row', gap: 8, marginTop: 8 },
+    btn: { marginTop: 10, backgroundColor: theme.accent, borderRadius: theme.pill, paddingVertical: 12, paddingHorizontal: 14, alignItems: 'center', borderWidth: 1 },
+    btnSmall: { marginTop: 0, paddingVertical: 8, paddingHorizontal: 12 },
+    btnText: { fontSize: 14, fontWeight: '800' },
+    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    chip: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: theme.pill, backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border },
+    chipOn: { backgroundColor: 'rgba(244,167,50,0.24)', borderColor: 'rgba(244,167,50,0.6)' },
+    chipText: { fontSize: 12, fontWeight: '700', color: theme.ink3 },
+    chipTextOn: { color: theme.ink },
+    lineRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.inputBorder },
+    rowOn: { backgroundColor: theme.surfaceOn, borderRadius: theme.radiusSm, paddingHorizontal: 8 },
+    qtyBtn: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border },
+    qtyBtnText: { fontSize: 17, fontWeight: '800', color: theme.ink },
+    qtyVal: { minWidth: 26, textAlign: 'center', fontSize: 14, fontWeight: '800', color: theme.ink },
+    okBox: { backgroundColor: `${theme.mint}1f`, borderRadius: theme.radiusSm, padding: 10, borderWidth: 1, borderColor: `${theme.mint}55` },
+    okText: { color: theme.mint, fontSize: 12.5, fontWeight: '700' },
+    reportRow: { fontSize: 11.5, color: theme.ink2, paddingVertical: 3, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.inputBorder },
+    chatText: { fontSize: 13.5, color: theme.ink, marginTop: 2 },
+    codeText: { fontFamily: 'monospace', fontSize: 11.5, color: theme.ink2, marginTop: 8, backgroundColor: theme.surface, borderRadius: theme.radiusSm, padding: 10 },
+  });
+}

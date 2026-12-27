@@ -1,0 +1,22 @@
+{
+  "name": "magic-finger",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Magic Finger Restaurant — offline-first restaurant POS and management system (SaaS)",
+  "workspaces": [
+    "packages/*",
+    "apps/desktop"
+  ],
+  "scripts": {
+    "typecheck": "npm run typecheck -w @magicfinger/core && npm run typecheck -w @magicfinger/desktop",
+    "build": "npm run build -w @magicfinger/desktop",
+    "desktop": "npm run start -w @magicfinger/desktop",
+    "dev": "npm run dev -w @magicfinger/desktop",
+    "smoke": "tsx scripts/smoke.ts",
+    "keys": "tsx scripts/generate-license-keys.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.0"
+  }
+}

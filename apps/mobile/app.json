@@ -1,0 +1,14 @@
+{
+  "expo": {
+    "name": "Magic Finger Staff",
+    "slug": "magic-finger-staff",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#f4eee6",
+    "icon": "./assets/icon.png",
+    "splash": { "image": "./assets/logo.png", "backgroundColor": "#fdf8f1", "resizeMode": "contain" },
+    "ios": { "supportsTablet": true, "bundleIdentifier": "com.magicfinger.staff", "icon": "./assets/icon.png" },
+    "android": { "package": "com.magicfinger.staff", "adaptiveIcon": { "foregroundImage": "./assets/icon.png", "backgroundColor": "#ffffff" } }
+  }
+}

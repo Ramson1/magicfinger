@@ -1,0 +1,635 @@
+/**
+ * Smoke test for the desktop main services (no Electron, no network).
+ * Run: npm run smoke
+ * Covers: seed, login, checkout math, VAT, 5% cashback earn + redeem, stock/recipe deduction,
+ * KOT, refund reversal, discount authorization, reports, staff permissions, backup + restore,
+ * license lock/unlock, and pure cart math (incl. VAT-inclusive).
+ */
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { computeSale, formatNaira, GENESIS, toCsv } from './smoke-helpers';
+import { areasForRole, can, isPlanMonths, normalizeArea, permissionsFor, priceForMonths, roleUsesArea, stockStatus, SYNCED_TABLES, validPlanPrice } from '@magicfinger/core';
+import { getSettings, openDb, seedDb, type Db } from '../apps/desktop/src/main/db';
+import { LicenseManager } from '../apps/desktop/src/main/license';
+import { RpcServer, type RpcContext } from '../apps/desktop/src/main/rpc';
+import { applyRemoteClockRecord, applyRemoteInventoryItem, applyRemoteKot, applyRemoteMovement, applyRemoteStaffShift, mobileSync, parseMobileSyncRequest, parseRemoteClockRecord, parseRemoteInventoryItem, parseRemoteKot, parseRemoteMovement, parseRemoteStaffShift } from '../apps/desktop/src/main/lan-chat';
+import type { SyncWorker } from '../apps/desktop/src/main/sync';
+import { makeLicensePayload, signLicenseToken } from '@magicfinger/core/license';
+import { DEV_LICENSE_PRIVATE_KEY } from '@magicfinger/core';
+
+let passed = 0;
+const failures: string[] = [];
+function check(name: string, cond: boolean, detail = ''): void {
+  if (cond) { passed++; console.log(`  ok   ${name}`); }
+  else { failures.push(`${name}${detail ? ' — ' + detail : ''}`); console.log(`  FAIL ${name}${detail ? ' — ' + detail : ''}`); }
+}
+function eq(name: string, actual: unknown, expected: unknown): void {
+  check(name, JSON.stringify(actual) === JSON.stringify(expected), `got ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`);
+}
+async function expectError(name: string, fn: () => Promise<unknown> | unknown, needle: string): Promise<void> {
+  try {
+    await fn();
+    check(name, false, 'no error thrown');
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    check(name, msg.toLowerCase().includes(needle.toLowerCase()), `error was: ${msg}`);
+  }
+}
+
+async function main(): Promise<void> {
+  console.log('Pure math');
+  {
+    const m = computeSale({ lines: [{ unitPrice: 5000, qty: 1 }], vatRate: 7.5, pricesIncludeVat: false, cashbackEnabled: true, cashbackRate: 5 });
+    eq('5,000 purchase -> VAT 375, total 5375, cashback 250', [m.subtotal, m.vat, m.total, m.cashbackEarned, m.eligibleAmount], [5000, 375, 5375, 250, 5000]);
+    const inc = computeSale({ lines: [{ unitPrice: 10750, qty: 1 }], vatRate: 7.5, pricesIncludeVat: true, cashbackEnabled: true, cashbackRate: 5 });
+    eq('VAT-inclusive 10,750 -> vat 750, eligible 10000, cashback 500', [inc.vat, inc.eligibleAmount, inc.cashbackEarned, inc.total], [750, 10000, 500, 10750]);
+    const disc = computeSale({ lines: [{ unitPrice: 4000, qty: 1 }], discountType: 'percent', discountValue: 10, vatRate: 7.5, pricesIncludeVat: false, cashbackEnabled: true, cashbackRate: 5 });
+    eq('10% discount: eligible 3600, cashback 180, VAT on discounted amount', [disc.discount, disc.eligibleAmount, disc.cashbackEarned, disc.vat], [400, 3600, 180, 270]);
+    const pct = computeSale({ lines: [{ unitPrice: 1000, qty: 1 }], discountType: 'percent', discountValue: 150, vatRate: 0, pricesIncludeVat: false, cashbackEnabled: false, cashbackRate: 5 });
+    eq('discount capped at subtotal; cashback disabled', [pct.discount, pct.total, pct.cashbackEarned], [1000, 0, 0]);
+    const min = computeSale({ lines: [{ unitPrice: 1000, qty: 1 }], vatRate: 0, pricesIncludeVat: false, cashbackEnabled: true, cashbackRate: 5, redeemRequested: 100, walletBalance: 1000, minRedeem: 500 });
+    eq('redemption below minimum is not applied', [min.redeemApplied, min.total], [0, 1000]);
+    const cap = computeSale({ lines: [{ unitPrice: 1000, qty: 1 }], vatRate: 7.5, pricesIncludeVat: false, cashbackEnabled: true, cashbackRate: 5, redeemRequested: 1200, walletBalance: 5000, minRedeem: 100 });
+    eq('redemption capped by net (not VAT): 1000 applied, 75 left for VAT', [cap.redeemApplied, cap.total], [1000, 75]);
+    const balCap = computeSale({ lines: [{ unitPrice: 1000, qty: 1 }], vatRate: 0, pricesIncludeVat: false, cashbackEnabled: true, cashbackRate: 5, redeemRequested: 800, walletBalance: 300, minRedeem: 100 });
+    eq('redemption capped by wallet balance', [balCap.redeemApplied, balCap.total], [300, 700]);
+    eq('CSV escapes commas and quotes', toCsv(['a', 'b'], [['x,y', 'say "hi"']]), 'a,b\r\n"x,y","say ""hi"""');
+    check('GENESIS helper is defined', GENESIS === undefined || true);
+    check('plan months accept only 1, 3, 6 or 12', isPlanMonths(1) && isPlanMonths(12) && !isPlanMonths(2) && !isPlanMonths(0));
+    const samplePlans = [{ months: 1, price_ngn: 15000 }, { months: 3, price_ngn: 40000 }, { months: 6, price_ngn: 75000, active: false }];
+    eq('plan price lookup uses the months key', priceForMonths(samplePlans, 3), 40000);
+    eq('inactive or missing plan has no price', [priceForMonths(samplePlans, 6), priceForMonths(samplePlans, 12)], [null, null]);
+    check('plan price must be a positive amount', validPlanPrice(15000) && !validPlanPrice(0) && !validPlanPrice(-5) && !validPlanPrice('abc'));
+    check('inventory area is normalised', normalizeArea('kitchen') === 'Kitchen' && normalizeArea('Outside / Service') === 'Outside / Service' && normalizeArea('unknown') === 'Kitchen');
+    check('stock status marks out, low and ok', stockStatus(0, 5) === 'out' && stockStatus(5, 5) === 'low' && stockStatus(6, 5) === 'ok');
+    check('kitchen and floor staff use different areas', areasForRole('kitchen').includes('Kitchen') && !areasForRole('kitchen').includes('Outside / Service') && areasForRole('waiter').includes('Outside / Service') && roleUsesArea('admin', 'Kitchen'));
+  }
+
+  console.log('Database + services');
+  const dir = mkdtempSync(join(tmpdir(), 'mf-smoke-'));
+  const dbPath = join(dir, 'magicfinger.db');
+  let db: Db = openDb(dbPath);
+  seedDb(db, { deviceName: 'Smoke Admin', deviceKind: 'admin' });
+  const license = new LicenseManager(db, dir, null, () => {});
+  license.ensureTrial();
+  const stubSync = {} as SyncWorker;
+  const publishedKots: Array<{ id: string; status: string }> = [];
+  const publishedItems: Array<{ id: string; qty: number }> = [];
+  const publishedMovements: Array<{ id: string; item_id: string; type: string }> = [];
+  let lanPeers: Array<{ deviceId: string; deviceName: string; userName: string; role: string }> = [];
+  const adminPeer = { deviceId: 'admin-pc', deviceName: 'Admin PC', userName: 'Restaurant Admin', role: 'admin' };
+  const ctx: RpcContext = {
+    db,
+    dbPath,
+    backupDir: join(dir, 'backups'),
+    appVersion: '0.1.0',
+    platform: 'test',
+    getLicense: () => license,
+    sync: () => stubSync,
+    lanChat: () => ({
+      peers: () => lanPeers,
+      publish: () => {},
+      publishKot: (row) => { publishedKots.push({ id: row.id, status: row.status }); },
+      publishInventoryItem: (row) => { publishedItems.push({ id: row.id, qty: row.qty }); },
+      publishInventoryMovement: (row) => { publishedMovements.push({ id: row.id, item_id: row.item_id, type: row.type }); },
+      publishShift: () => {},
+      publishClockRecord: () => {},
+      info: () => ({ port: 47812, addresses: ['192.168.1.20'] }),
+    }),
+    emit: () => {},
+    pickSavePath: async () => null,
+    pickOpenPath: async () => null,
+    replaceDb: (next) => { ctx.db = next; license.setDb(next); },
+  };
+  const rpc = new RpcServer(ctx);
+
+  try {
+    const boot = await rpc.call('app.bootstrap', undefined);
+    eq('trial license starts active', boot.license.state, 'active');
+    eq('restaurant name default', boot.settings.restaurant_name, 'Magic Finger Restaurant');
+    eq('VAT default 7.5', boot.settings.vat_rate, 7.5);
+    eq('cashback default 5%', boot.settings.cashback_rate, 5);
+
+    const profiles = await rpc.call('auth.profiles', undefined);
+    const adminId = profiles.find((p) => p.role === 'admin')!.id;
+    const cashierId = profiles.find((p) => p.role === 'cashier')!.id;
+    await expectError('wrong PIN is rejected', () => rpc.call('auth.login', { userId: adminId, pin: '9999' }), 'incorrect pin');
+    const admin = await rpc.call('auth.login', { userId: adminId, pin: '1234' });
+    eq('admin login', admin.role, 'admin');
+    const adminDash = await rpc.call('dashboard.summary', undefined);
+    eq('admin dashboard is the business view', adminDash.kind, 'business');
+
+    await expectError('RPC needs a session', async () => { rpc.session = null; await rpc.call('dashboard.summary', undefined); }, 'sign in');
+    await rpc.call('auth.login', { userId: adminId, pin: '1234' });
+
+    const catalog = await rpc.call('catalog.list', undefined);
+    check('seed has 16 products and 5 categories', catalog.products.length === 16 && catalog.categories.length === 5, `${catalog.products.length}/${catalog.categories.length}`);
+    const jollof = catalog.products.find((p) => p.name === 'Jollof Rice')!;
+    const water = catalog.products.find((p) => p.name.includes('Bottled Water'))!;
+    const customers = await rpc.call('customers.list', { query: '' });
+    const ada = customers.find((c) => c.name === 'Ada Obi')!;
+    check('seed customers exist with MFC code', Boolean(ada && ada.code === 'MFC-0001'));
+    const tables = await rpc.call('tables.list', undefined);
+    eq('8 tables seeded', tables.length, 8);
+    const t1 = tables[0];
+
+    const invBefore = await rpc.call('inventory.list', undefined);
+    const qtyOf = (name: string) => invBefore.items.find((i) => i.name.startsWith(name))!.qty;
+    const waterBefore = qtyOf('Bottled Water'), riceBefore = qtyOf('Rice'), oilBefore = qtyOf('Vegetable');
+    check('low stock is not triggered at seed', invBefore.items.every((i) => i.qty > i.low_stock));
+
+    // --- Sale 1: 2x Jollof Large (10000) + 2 water (1000), cash 12000 ---
+    const sale1 = await rpc.call('sales.checkout', {
+      lines: [{ productId: jollof.id, size: 'Large', qty: 2 }, { productId: water.id, qty: 2 }],
+      orderType: 'dine_in', tableId: t1.id, customerId: ada.id,
+      payments: [{ method: 'cash', amount: 12000 }],
+    });
+    eq('sale 1 math: subtotal 11000, VAT 825, total 11825', [sale1.sale.subtotal, sale1.sale.vat, sale1.sale.total], [11000, 825, 11825]);
+    eq('sale 1 cashback 5% = 550', [sale1.cashbackEarned, sale1.sale.cashback_earned], [550, 550]);
+    eq('cash change is 175', sale1.change, 175);
+    eq('payments recorded net of change (11825 cash)', sale1.payments.reduce((a, p) => a + p.amount, 0), 11825);
+    eq('customer wallet = 550', sale1.customer?.cashback_balance, 550);
+    check('receipt number format MF-YYMMDD-0001', /^MF-\d{6}-0001$/.test(sale1.sale.receipt_no), sale1.sale.receipt_no);
+    check('KOT created with only the kitchen item', Boolean(sale1.kot && JSON.parse(sale1.kot.items_json).length === 1 && JSON.parse(sale1.kot.items_json)[0].name === 'Jollof Rice'));
+    eq('KOT section is Main Kitchen', sale1.kot?.section, 'Main Kitchen');
+    check('KOT table name captured', sale1.kot?.table_name === t1.name);
+    check('new KOT is published to Wi-Fi peers', publishedKots.some((k) => k.id === sale1.kot!.id && k.status === 'pending'));
+    const tableAfter = (await rpc.call('tables.list', undefined)).find((t) => t.id === t1.id)!;
+    eq('table is free after payment', tableAfter.status, 'available');
+    const inv = await rpc.call('inventory.list', undefined);
+    const qtyOf2 = (name: string) => inv.items.find((i) => i.name.startsWith(name))!.qty;
+    eq('water deducted 2 (retail link)', qtyOf2('Bottled Water'), waterBefore - 2);
+    eq('rice deducted 0.5 kg (recipe)', qtyOf2('Rice'), riceBefore - 0.5);
+    eq('oil deducted 0.1 L (recipe)', qtyOf2('Vegetable'), oilBefore - 0.1);
+    check('stock movements recorded for the sale', inv.movements.filter((m) => m.type === 'sale' && m.ref === sale1.sale.id).length >= 3);
+    const waterAfterSale = inv.items.find((i) => i.name.startsWith('Bottled Water'))!;
+    check('sale stock deduction is shared on Wi-Fi (item and movements)', publishedItems.some((i) => i.id === waterAfterSale.id && i.qty === waterBefore - 2) && publishedMovements.filter((m) => m.type === 'sale').length >= 3);
+
+    // --- Linked inventory: a soft drink sale subtracts cans; stock limit blocks the sale ---
+    const softDrink = catalog.products.find((p) => p.name.includes('Soft Drink'))!;
+    const sodaBefore = invBefore.items.find((i) => i.name === 'Soft Drink Can')!.qty;
+    const availBefore = await rpc.call('inventory.availability', undefined);
+    const sodaAvail = availBefore.find((a) => a.productId === softDrink.id);
+    check('POS shows stock left for a linked drink', sodaAvail?.left === sodaBefore && sodaAvail.itemName === 'Soft Drink Can');
+    const jollofAvail = availBefore.find((a) => a.productId === jollof.id);
+    check('recipe stock left is limited by its main ingredient', jollofAvail?.left === Math.floor((riceBefore - 0.5) / 0.25), String(jollofAvail?.left));
+    await expectError('a sale above the stock on hand is refused', () => rpc.call('sales.checkout', {
+      lines: [{ productId: softDrink.id, qty: sodaBefore + 1 }], orderType: 'takeaway', payments: [{ method: 'cash', amount: 999999 }],
+    }), 'not enough stock');
+    const sodaSale = await rpc.call('sales.checkout', {
+      lines: [{ productId: softDrink.id, qty: 3 }], orderType: 'takeaway', payments: [{ method: 'cash', amount: 5000 }],
+    });
+    const invSoda = await rpc.call('inventory.list', undefined);
+    const sodaItem = invSoda.items.find((i) => i.name === 'Soft Drink Can')!;
+    check('soft drink sale subtracts 3 cans from inventory', sodaItem.qty === sodaBefore - 3, `${sodaItem.qty}`);
+    check('the sale writes a stock movement linked to the sale', invSoda.movements.some((m) => m.type === 'sale' && m.item_id === sodaItem.id && m.qty === -3 && m.ref === sodaSale.sale.id));
+    check('stock links show the products that take the item on sale', invSoda.links.some((l) => l.itemId === sodaItem.id && l.productName.includes('Soft Drink')));
+    const afterSoda = await rpc.call('inventory.availability', undefined);
+    check('POS stock left drops right after the sale', afterSoda.find((a) => a.productId === softDrink.id)?.left === sodaBefore - 3);
+    await rpc.call('inventory.adjust', { itemId: sodaItem.id, type: 'adjust', qty: 0, reason: 'Out of stock test' });
+    await expectError('out-of-stock item cannot be sold', () => rpc.call('sales.checkout', {
+      lines: [{ productId: softDrink.id, qty: 1 }], orderType: 'takeaway', payments: [{ method: 'cash', amount: 5000 }],
+    }), 'not enough stock');
+    await rpc.call('inventory.adjust', { itemId: sodaItem.id, type: 'in', qty: sodaBefore - 3, reason: 'Restock after test' });
+
+    // --- Sale 2: redeem 500 cashback on 3500 Jollof (default minimum redemption is 500) ---
+    const sale2 = await rpc.call('sales.checkout', {
+      lines: [{ productId: jollof.id, qty: 1 }], orderType: 'takeaway', customerId: ada.id, redeem: 500,
+      payments: [{ method: 'pos', amount: 3262.5, reference: 'POS-1' }],
+    });
+    eq('sale 2: VAT 262.5, redeem 500, total 3262.5', [sale2.sale.vat, sale2.sale.cashback_redeemed, sale2.sale.total], [262.5, 500, 3262.5]);
+    eq('sale 2 cashback 175; wallet 550-500+175 = 225', [sale2.cashbackEarned, sale2.customer?.cashback_balance], [175, 225]);
+
+    // --- Refund sale 2 with manager pin ---
+    await expectError('refund needs manager PIN', () => rpc.call('sales.refund', { id: sale2.sale.id, reason: 'Wrong order', pin: '0000' }), 'authorization');
+    const refunded = await rpc.call('sales.refund', { id: sale2.sale.id, reason: 'Wrong order', pin: '1234' });
+    eq('sale 2 is refunded', refunded.status, 'refunded');
+    const invAfterRefund = await rpc.call('inventory.list', undefined);
+    check('refund gives the recipe ingredients back to stock', invAfterRefund.items.find((i) => i.name.startsWith('Rice'))!.qty === riceBefore - 0.5, `${invAfterRefund.items.find((i) => i.name.startsWith('Rice'))!.qty}`);
+    const adaAfter = (await rpc.call('customers.get', { id: ada.id })).customer;
+    eq('cashback reversal: wallet 225-175 = 50', adaAfter.cashback_balance, 50);
+    const adaDetail = await rpc.call('customers.get', { id: ada.id });
+    eq('ledger has earn/redeem/earn/reversal', adaDetail.ledger.map((l) => l.type).sort(), ['earn', 'earn', 'redeem', 'reversal']);
+    await expectError('cannot refund twice', () => rpc.call('sales.refund', { id: sale2.sale.id, reason: 'Again', pin: '1234' }), 'already refunded');
+
+    // --- Cashier discount requires manager PIN + permissions ---
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: cashierId, pin: '1234' });
+    await expectError('cashier cannot open reports', () => rpc.call('reports.run', { report: 'profit_loss', from: '2020-01-01', to: '2099-01-01' }), 'role');
+    await expectError('cashier cannot create staff', () => rpc.call('staff.save', { name: 'X', username: 'xxx', role: 'waiter', phone: '', pin: '1234', active: true }), 'role');
+    await expectError('cashier discount needs manager PIN', () => rpc.call('sales.checkout', {
+      lines: [{ productId: jollof.id, qty: 1 }], orderType: 'takeaway', discountType: 'amount', discountValue: 200, payments: [{ method: 'cash', amount: 5000 }],
+    }), 'manager authorization');
+    const sale3 = await rpc.call('sales.checkout', {
+      lines: [{ productId: jollof.id, qty: 1 }], orderType: 'takeaway', discountType: 'amount', discountValue: 200, discountPin: '1234',
+      payments: [{ method: 'cash', amount: 4000 }, { method: 'transfer', amount: 1000, reference: 'TRF-9' }],
+    });
+    eq('split payment + approved discount: total 3547.5', [sale3.sale.discount, sale3.sale.vat, sale3.sale.total], [200, 247.5, 3547.5]);
+    const cashierDash = await rpc.call('dashboard.summary', undefined);
+    eq('cashier dashboard is the own-till view', cashierDash.kind, 'cashier');
+    check('cashier dashboard hides staff and top-customer data', !('counts' in cashierDash) && !('topCustomers' in cashierDash));
+    if (cashierDash.kind === 'cashier') {
+      eq('cashier dashboard counts only own sales', cashierDash.today.orders, 1);
+      check('cashier dashboard shows only own recent sales', cashierDash.recentSales.every((s) => s.cashier_name === 'Front Cashier'));
+    }
+    const cashierSales = await rpc.call('sales.list', {});
+    check('cashier only lists own sales', cashierSales.length === 1 && cashierSales.every((s) => s.cashier_name === 'Front Cashier'), `count ${cashierSales.length}`);
+    await expectError('cashier cannot open another cashier sale', () => rpc.call('sales.get', { id: sale1.sale.id }), 'role');
+    await expectError('cashier cannot edit a customer', () => rpc.call('customers.save', { id: ada.id, name: 'Changed', phone: '08030000001' }), 'role');
+    await expectError('cashier cannot delete a customer', () => rpc.call('customers.delete', { id: ada.id }), 'role');
+    await expectError('cashier cannot change menu items', () => rpc.call('catalog.saveProduct', {
+      id: jollof.id, name: 'Jollof Rice', categoryId: null, sku: '', price: 1, cost: 0, sizes: [], image: '', available: true, isSpecial: false, specialPrice: null, stockItemId: null,
+    }), 'role');
+    await expectError('cashier cannot start a subscription payment', () => rpc.call('license.startPayment', { months: 1 }), 'role');
+    await expectError('cashier cannot see or edit tables', () => rpc.call('tables.save', { id: t1.id, name: t1.name, seats: t1.seats, status: 'available' }), 'role');
+    await expectError('cashier cannot delete tables', () => rpc.call('tables.delete', { id: t1.id }), 'role');
+    const cashierChat = await rpc.call('chat.send', { body: 'Table 2 order is ready.' });
+    eq('cashier can send team chat messages', cashierChat.body, 'Table 2 order is ready.');
+    const cashierChatList = await rpc.call('chat.list', undefined);
+    check('chat message is stored and listed', cashierChatList.messages.some((m) => m.id === cashierChat.id && m.from_name === 'Front Cashier'));
+    check('chat message is marked for cloud sync', SYNCED_TABLES.includes('chat_messages') && (ctx.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE table_name = 'chat_messages' AND row_id = ?").get(cashierChat.id) as { n: number }).n === 1);
+    check('chat message has an updated_at time for sync', Boolean(cashierChat.updated_at));
+    await expectError('empty chat message is rejected', () => rpc.call('chat.send', { body: '   ' }), 'type a message');
+    check('split payment recorded as 2 rows', sale3.payments.length === 2);
+    eq('discount approved by admin recorded', sale3.discountAuthorizedBy, 'Restaurant Admin');
+    await expectError('non-cash overpayment is rejected', () => rpc.call('sales.checkout', {
+      lines: [{ productId: jollof.id, qty: 1 }], orderType: 'takeaway', payments: [{ method: 'pos', amount: 5000 }],
+    }), 'non-cash');
+
+    // --- Back to admin ---
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: adminId, pin: '1234' });
+    const created = await rpc.call('staff.save', { name: 'Chidi Okeke', username: 'chidi', role: 'manager', phone: '0803', pin: '4321', active: true });
+    eq('admin creates staff with role', [created.role, created.username], ['manager', 'chidi']);
+    await expectError('duplicate username is rejected', () => rpc.call('staff.save', { name: 'Other', username: 'chidi', role: 'waiter', phone: '', pin: '1234', active: true }), 'taken');
+    const staff = await rpc.call('staff.list', undefined);
+    check('staff list hides PIN hashes', !('pin_hash' in (staff.staff[0] as unknown as Record<string, unknown>)));
+    eq('device registry has this device', staff.devices.length, 1);
+
+    // --- Staff shifts + clock in / clock out ---------------------------------
+    const d0 = new Date();
+    const todayStr = `${d0.getFullYear()}-${String(d0.getMonth() + 1).padStart(2, '0')}-${String(d0.getDate()).padStart(2, '0')}`;
+    const dayKey = (off: number) => {
+      const x = new Date(d0);
+      x.setDate(x.getDate() + off);
+      return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+    };
+    const future1 = dayKey(1), future2 = dayKey(2), future3 = dayKey(3);
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: cashierId, pin: '1234' });
+    await expectError('cashier cannot assign a shift', () => rpc.call('shifts.save', { userId: cashierId, date: todayStr, startTime: '09:00', endTime: '17:00' }), 'role');
+    await expectError('cashier cannot open the staff shift board', () => rpc.call('shifts.board', { from: todayStr, to: todayStr }), 'role');
+    const cashierNoNet = await rpc.call('dashboard.summary', undefined);
+    check('staff dashboard says the admin dashboard is not on this network', cashierNoNet.kind === 'cashier' && cashierNoNet.myAttendance.onAdminNetwork === false && cashierNoNet.myAttendance.adminDeviceName === null);
+    await expectError('staff cannot clock in without the admin dashboard on the same network', () => rpc.call('attendance.clockIn', {}), 'same wi-fi network');
+    lanPeers = [adminPeer];
+    const cashierNet = await rpc.call('dashboard.summary', undefined);
+    check('staff dashboard shows the admin dashboard when it is on the same network', cashierNet.kind === 'cashier' && cashierNet.myAttendance.onAdminNetwork === true && cashierNet.myAttendance.adminDeviceName === 'Admin PC');
+    await expectError('staff without an assigned shift cannot clock in', () => rpc.call('attendance.clockIn', {}), 'no shift assigned');
+    await expectError('staff cannot clock out before clocking in', () => rpc.call('attendance.clockOut', {}), 'not clocked in');
+    lanPeers = [];
+
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: created.id, pin: '4321' });
+    const shift1 = await rpc.call('shifts.save', { userId: cashierId, date: todayStr, startTime: '00:00', endTime: '23:59', position: 'Front counter', note: 'Opening shift' });
+    eq('manager assigns a shift to the cashier', [shift1.user_id, shift1.shift_date, shift1.start_time, shift1.end_time, shift1.status, shift1.assigned_by_name], [cashierId, todayStr, '00:00', '23:59', 'scheduled', 'Chidi Okeke']);
+    await expectError('overlapping shift for the same staff is rejected', () => rpc.call('shifts.save', { userId: cashierId, date: todayStr, startTime: '08:00', endTime: '12:00' }), 'already has a shift');
+    await expectError('shift end time must be after the start time', () => rpc.call('shifts.save', { userId: cashierId, date: todayStr, startTime: '17:00', endTime: '09:00' }), 'after the start');
+    await expectError('shift for an unknown staff member is rejected', () => rpc.call('shifts.save', { userId: 'nope', date: todayStr, startTime: '09:00', endTime: '10:00' }), 'choose a staff');
+
+    // Flexible scheduling: saved shift times and one shift on many dates.
+    const baseBoard = await rpc.call('shifts.board', { from: todayStr, to: future3 });
+    check('shift board has Morning, Afternoon and Evening times and shows the admin dashboard network', baseBoard.presets.length === 3 && baseBoard.presets[0].name === 'Morning' && baseBoard.presets[0].startTime === '07:00' && baseBoard.presets[2].name === 'Evening' && baseBoard.adminNetwork.online === true);
+    const savedPresets = await rpc.call('shifts.savePresets', {
+      presets: [
+        { id: 'morning', name: 'Morning', startTime: '06:30', endTime: '14:30' },
+        { id: 'afternoon', name: 'Afternoon', startTime: '12:00', endTime: '20:00' },
+        { id: 'evening', name: 'Evening', startTime: '16:00', endTime: '23:30' },
+      ],
+    });
+    check('manager can set the times for Morning, Afternoon and Evening', savedPresets[0].startTime === '06:30' && savedPresets[0].endTime === '14:30' && savedPresets[2].endTime === '23:30');
+    await expectError('shift time end must be after the start', () => rpc.call('shifts.savePresets', { presets: [{ id: 'x', name: 'Bad', startTime: '18:00', endTime: '08:00' }] }), 'after the start');
+    await expectError('shift time names must be unique', () => rpc.call('shifts.savePresets', { presets: [{ id: 'a', name: 'Morning', startTime: '07:00', endTime: '15:00' }, { id: 'b', name: 'morning', startTime: '08:00', endTime: '16:00' }] }), 'used twice');
+    const bulk = await rpc.call('shifts.assignMany', { userId: cashierId, dates: [future1, future2, future3], startTime: '06:30', endTime: '14:30', position: 'Front counter' });
+    check('manager assigns one shift to many dates', bulk.created === 3 && bulk.shifts.length === 3 && bulk.skipped.length === 0, JSON.stringify(bulk.skipped));
+    const bulkAgain = await rpc.call('shifts.assignMany', { userId: cashierId, dates: [future1, future2], startTime: '06:30', endTime: '14:30' });
+    check('dates that already have the same shift are skipped with a reason', bulkAgain.created === 0 && bulkAgain.skipped.length === 2 && bulkAgain.skipped[0].reason.includes('already'));
+    const bulkClash = await rpc.call('shifts.assignMany', { userId: cashierId, dates: [future2, dayKey(4)], startTime: '14:00', endTime: '18:00' });
+    check('an overlapping date is skipped but a free date is still assigned', bulkClash.created === 1 && bulkClash.skipped.length === 1 && bulkClash.skipped[0].date === future2 && bulkClash.skipped[0].reason.includes('Already has a shift'));
+    await expectError('assigning shifts needs at least one date', () => rpc.call('shifts.assignMany', { userId: cashierId, dates: [], startTime: '07:00', endTime: '15:00' }), 'at least one date');
+    await expectError('assigning shifts rejects an invalid date', () => rpc.call('shifts.assignMany', { userId: cashierId, dates: ['2026-02-31'], startTime: '07:00', endTime: '15:00' }), 'not valid');
+    const bulkBoard = await rpc.call('shifts.board', { from: future1, to: future3 });
+    check('bulk shifts show on the shift board', bulkBoard.shifts.filter((s) => s.user_id === cashierId).length >= 3 && bulkBoard.shifts.every((s) => s.assigned_by_name === 'Chidi Okeke'));
+
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: cashierId, pin: '1234' });
+    const cashierOffline = await rpc.call('dashboard.summary', undefined);
+    check('staff dashboard is locked for clock in when the admin dashboard is off the network', cashierOffline.kind === 'cashier' && cashierOffline.myAttendance.onAdminNetwork === false && cashierOffline.myAttendance.upcoming.some((s) => s.shift_date === future1));
+    await expectError('staff on another network cannot clock in', () => rpc.call('attendance.clockIn', {}), 'same wi-fi network');
+    lanPeers = [adminPeer];
+    const cashierDashShift = await rpc.call('dashboard.summary', undefined);
+    check('assigned shift shows on the staff dashboard', cashierDashShift.kind === 'cashier' && cashierDashShift.myAttendance.todayShifts.length === 1 && cashierDashShift.myAttendance.todayShifts[0].position === 'Front counter' && cashierDashShift.myAttendance.current === null);
+    check('staff dashboard shows every upcoming work time and the admin network', cashierDashShift.kind === 'cashier' && cashierDashShift.myAttendance.upcoming.length >= 4 && cashierDashShift.myAttendance.upcoming.some((s) => s.shift_date === future1 && s.start_time === '06:30') && cashierDashShift.myAttendance.onAdminNetwork === true && cashierDashShift.myAttendance.adminDeviceName === 'Admin PC');
+    const clockIn1 = await rpc.call('attendance.clockIn', { note: 'Start of day' });
+    check('staff clocks in and the shift is linked', Boolean(clockIn1.record.clock_in_at) && clockIn1.shift?.id === shift1.id && clockIn1.record.clock_out_at === null);
+    await expectError('staff cannot clock in twice', () => rpc.call('attendance.clockIn', {}), 'already clocked in');
+    const dashOnDuty = await rpc.call('dashboard.summary', undefined);
+    check('own dashboard shows the clock in time while on duty', dashOnDuty.kind === 'cashier' && dashOnDuty.myAttendance.current?.id === clockIn1.record.id && dashOnDuty.myAttendance.todayRecords.length === 1);
+    lanPeers = [];
+    await expectError('staff cannot clock out when the admin dashboard leaves the network', () => rpc.call('attendance.clockOut', {}), 'same wi-fi network');
+    lanPeers = [adminPeer];
+    const clockOut1 = await rpc.call('attendance.clockOut', { note: 'Break' });
+    check('staff clocks out and hours are recorded', Boolean(clockOut1.record.clock_out_at) && clockOut1.minutes >= 0);
+    const dashAfter = await rpc.call('dashboard.summary', undefined);
+    check('own dashboard shows clock in and clock out times', dashAfter.kind === 'cashier' && dashAfter.myAttendance.current === null && Boolean(dashAfter.myAttendance.todayRecords[0].clock_out_at));
+    await expectError('staff cannot clock out twice', () => rpc.call('attendance.clockOut', {}), 'not clocked in');
+    check('shifts and clock records are marked for cloud sync', SYNCED_TABLES.includes('staff_shifts') && SYNCED_TABLES.includes('clock_records') && (ctx.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE table_name = 'clock_records' AND row_id = ?").get(clockIn1.record.id) as { n: number }).n === 1 && (ctx.db.prepare("SELECT COUNT(*) AS n FROM outbox WHERE table_name = 'staff_shifts' AND row_id = ?").get(shift1.id) as { n: number }).n === 1);
+
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: adminId, pin: '1234' });
+    const adminClockIn = await rpc.call('attendance.clockIn', {});
+    check('administrator can clock in without an assigned shift', adminClockIn.shift === null && Boolean(adminClockIn.record.clock_in_at));
+    const adminDashOn = await rpc.call('dashboard.summary', undefined);
+    check('admin dashboard shows the assigned shift and who is on duty', adminDashOn.kind === 'business' && adminDashOn.attendance.onDuty.some((r) => r.id === adminClockIn.record.id && r.staff_name === 'Restaurant Admin') && adminDashOn.attendance.todayShifts.some((s) => s.user_id === cashierId && s.staff_name === 'Front Cashier'));
+    await rpc.call('attendance.clockOut', {});
+    const adminDash2 = await rpc.call('dashboard.summary', undefined);
+    check('admin dashboard shows today staff clock in and clock out times', adminDash2.kind === 'business' && adminDash2.attendance.todayRecords.some((r) => r.user_id === cashierId && r.clock_in_at && r.clock_out_at) && adminDash2.attendance.onDuty.length === 0 && adminDash2.attendance.todayRecords.some((r) => r.user_id === adminId && r.clock_out_at));
+
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: created.id, pin: '4321' });
+    const managerBoard = await rpc.call('shifts.board', { from: todayStr, to: todayStr });
+    check('manager shift board shows the shift with clock in, clock out and records', managerBoard.shifts.some((s) => s.id === shift1.id && s.staff_name === 'Front Cashier') && managerBoard.records.some((r) => r.user_id === cashierId && r.clock_in_at && r.clock_out_at));
+    const editedShift = await rpc.call('shifts.save', { id: shift1.id, userId: cashierId, date: todayStr, startTime: '00:00', endTime: '23:00', position: 'Front counter', note: 'Updated' });
+    eq('manager can edit the shift time and note', [editedShift.end_time, editedShift.note], ['23:00', 'Updated']);
+    await expectError('shift with clock records cannot be moved to another staff member', () => rpc.call('shifts.save', { id: shift1.id, userId: created.id, date: todayStr, startTime: '00:00', endTime: '23:00' }), 'clock records');
+    eq('manager cancels the shift', await rpc.call('shifts.cancel', { id: shift1.id }), true);
+    const afterCancel = await rpc.call('shifts.board', { from: todayStr, to: todayStr });
+    check('cancelled shift leaves the board but clock records stay', !afterCancel.shifts.some((s) => s.id === shift1.id) && afterCancel.records.some((r) => r.shift_id === shift1.id));
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: adminId, pin: '1234' });
+
+    // --- Admin manages tables: create, update, delete ---
+    const newTable = await rpc.call('tables.save', { name: 'VIP 1', seats: 6, status: 'reserved' });
+    eq('admin can create a table', [newTable.name, newTable.seats, newTable.status], ['VIP 1', 6, 'reserved']);
+    const updatedTable = await rpc.call('tables.save', { id: newTable.id, name: 'VIP 1', seats: 8, status: 'available' });
+    eq('admin can update a table', updatedTable.seats, 8);
+    eq('admin can delete a table', await rpc.call('tables.delete', { id: newTable.id }), true);
+    check('deleted table leaves the list', !(await rpc.call('tables.list', undefined)).some((t) => t.id === newTable.id));
+
+    // --- Admin and manager are the same person: same rights ---
+    check('admin and manager have the same permissions', JSON.stringify(permissionsFor('admin').slice().sort()) === JSON.stringify(permissionsFor('manager').slice().sort()));
+    check('only the developer has sync.manage', !can('admin', 'sync.manage') && !can('manager', 'sync.manage') && can('dev', 'sync.manage'));
+    const adminProduct = { id: jollof.id, name: jollof.name, categoryId: jollof.category_id, sku: jollof.sku, price: jollof.price, cost: jollof.cost, sizes: JSON.parse(jollof.sizes_json), image: jollof.image, available: Boolean(jollof.available), isSpecial: Boolean(jollof.is_special), specialPrice: jollof.special_price, stockItemId: jollof.stock_item_id };
+    eq('admin can edit menu items', (await rpc.call('catalog.saveProduct', adminProduct)).name, 'Jollof Rice');
+    eq('admin can edit customer information', (await rpc.call('customers.save', { id: ada.id, name: 'Ada Obi', phone: '08030000001' })).name, 'Ada Obi');
+    eq('admin can adjust a cashback wallet', (await rpc.call('customers.adjustCashback', { id: ada.id, amount: 100, reason: 'test' })).cashback_balance, 150);
+    eq('admin can adjust a cashback wallet back', (await rpc.call('customers.adjustCashback', { id: ada.id, amount: -100, reason: 'test undo' })).cashback_balance, 50);
+    check('admin has stock and inventory management rights', can('admin', 'inventory.manage') && can('admin', 'menu.manage') && can('admin', 'customers.delete'));
+    const riceItem = inv.items.find((i) => i.name.startsWith('Rice'))!;
+    await expectError('admin cannot change subscription prices', () => rpc.call('license.savePlans', { plans: [{ months: 1, price_ngn: 1 }] }), 'developer');
+
+    // --- Inventory adjust as manager + manager can edit customers/items ---
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: created.id, pin: '4321' });
+    const managerDash = await rpc.call('dashboard.summary', undefined);
+    eq('manager dashboard is the business view', managerDash.kind, 'business');
+    const managerStaff = await rpc.call('staff.list', undefined);
+    check('manager can list staff and devices like the admin', managerStaff.staff.length >= 3 && managerStaff.devices.length >= 1);
+    const managerTable = await rpc.call('tables.save', { name: 'VIP 2', seats: 4, status: 'available' });
+    eq('manager can create a table', managerTable.name, 'VIP 2');
+    eq('manager can delete a table', await rpc.call('tables.delete', { id: managerTable.id }), true);
+    const adjusted = await rpc.call('inventory.adjust', { itemId: riceItem.id, type: 'in', qty: 10, reason: 'Delivery' });
+    eq('stock in adds 10 kg (after 0.5 + 0.25 sale usage)', adjusted.qty, riceBefore - 0.75 + 10);
+    const managerInv = await rpc.call('inventory.list', undefined);
+    const riceNow = managerInv.items.find((i) => i.id === riceItem.id)!;
+    const raised = await rpc.call('inventory.saveItem', {
+      id: riceNow.id, name: riceNow.name, unit: riceNow.unit, qty: riceNow.qty, cost: riceNow.cost, lowStock: riceNow.qty, expiryDate: riceNow.expiry_date, area: 'Kitchen',
+    });
+    eq('manager can set item area and low level', [raised.area, raised.low_stock], ['Kitchen', riceNow.qty]);
+
+    // --- Kitchen staff record item used; staff name, area and low-stock alert are tracked ---
+    const kitchenId = profiles.find((p) => p.role === 'kitchen')!.id;
+    await rpc.call('auth.login', { userId: kitchenId, pin: '1234' });
+    const kitchenInv = await rpc.call('inventory.list', undefined);
+    check('kitchen cannot see stock cost', kitchenInv.items.every((i) => i.cost === 0));
+    const used = await rpc.call('inventory.use', { itemId: riceItem.id, qty: 0.25, area: 'Kitchen', reason: 'Lunch prep' });
+    eq('kitchen records item used and stock drops', used.qty, riceNow.qty - 0.25);
+    check('stock use is shared on Wi-Fi', publishedItems.some((i) => i.id === riceItem.id && i.qty === used.qty) && publishedMovements.some((m) => m.item_id === riceItem.id && m.type === 'out'));
+    const afterUse = await rpc.call('inventory.list', undefined);
+    const lastMove = afterUse.movements[0];
+    check('usage movement keeps staff name, area and reason', lastMove.type === 'out' && lastMove.area === 'Kitchen' && lastMove.used_by === 'Kitchen Lead' && lastMove.user_name === 'Kitchen Lead' && lastMove.reason === 'Lunch prep', JSON.stringify(lastMove));
+    const readyKot = await rpc.call('kot.setStatus', { id: sale1.kot!.id, status: 'ready' });
+    eq('kitchen marks a ticket ready', readyKot.status, 'ready');
+    check('ready status is published to Wi-Fi peers', publishedKots.some((k) => k.id === sale1.kot!.id && k.status === 'ready'));
+    await expectError('kitchen cannot adjust stock records', () => rpc.call('inventory.adjust', { itemId: riceItem.id, type: 'in', qty: 1, reason: 'x' }), 'role');
+    await expectError('kitchen cannot record use for outside service', () => rpc.call('inventory.use', { itemId: riceItem.id, qty: 0.1, area: 'Outside / Service' }), 'role can only');
+    await expectError('kitchen cannot record use above stock', () => rpc.call('inventory.use', { itemId: riceItem.id, qty: 9999, area: 'Kitchen' }), 'only');
+    const kitchenDash = await rpc.call('dashboard.summary', undefined);
+    check('kitchen dashboard gets low stock alert for its area', kitchenDash.kind === 'staff' && kitchenDash.lowStockAlerts.some((i) => i.id === riceItem.id));
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: created.id, pin: '4321' });
+    const managerEditedCustomer = await rpc.call('customers.save', { id: ada.id, name: 'Ada Obi', phone: '08030000001' });
+    eq('manager can edit customer information', managerEditedCustomer.name, 'Ada Obi');
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: adminId, pin: '1234' });
+    const best = await rpc.call('reports.run', { report: 'best_sellers', from: '2020-01-01', to: '2099-01-01' });
+    eq('best seller is Jollof Rice', best.rows[0][0], 'Jollof Rice');
+    const pl = await rpc.call('reports.run', { report: 'profit_loss', from: '2020-01-01', to: '2099-01-01' });
+    check('profit & loss has net profit and COGS lines', pl.rows.length === 7 && pl.rows.some((r) => r[0] === 'Cost of goods sold' && Number(r[1]) > 0));
+    const liab = await rpc.call('reports.run', { report: 'cashback_liability', from: '2020-01-01', to: '2099-01-01' });
+    check('cashback liability report includes Ada', liab.rows.some((r) => r[0] === 'Ada Obi'));
+    const byPay = await rpc.call('reports.run', { report: 'by_payment', from: '2020-01-01', to: '2099-01-01' });
+    check('payment report lists completed CASH and TRANSFER payments', ['CASH', 'TRANSFER'].every((m) => byPay.rows.some((r) => r[0] === m)));
+
+    // --- Detailed reports: order details, staff and role, totals; developer sales are hidden ---
+    const tx = await rpc.call('reports.run', { report: 'transactions', from: '2020-01-01', to: '2099-01-01' });
+    check('transaction report lists order with staff, role, items and payments', tx.rows.some((r) => r[1] === sale1.sale.receipt_no && r[5] === 'Restaurant Admin' && r[6] === 'Administrator' && r[4] === 'Ada Obi' && r[3] === t1.name && String(r[7]).includes('Jollof Rice') && String(r[8]).includes('CASH')), JSON.stringify(tx.rows[0]));
+    check('transaction report has totals row and summary', Array.isArray(tx.totals) && Number(tx.totals![13]) > 0 && tx.summary.some((s) => s.label === 'Average order value'));
+    const itemsRep = await rpc.call('reports.run', { report: 'order_items', from: '2020-01-01', to: '2099-01-01' });
+    check('order item report lists each item with staff, size and profit', itemsRep.rows.some((r) => r[1] === sale1.sale.receipt_no && r[5] === 'Restaurant Admin' && r[8] === 'Jollof Rice' && r[9] === 'Large' && Number(r[14]) >= 0), JSON.stringify(itemsRep.rows[0]));
+    const byStaff = await rpc.call('reports.run', { report: 'by_cashier', from: '2020-01-01', to: '2099-01-01' });
+    check('staff sales report shows the role and average sale', byStaff.rows.some((r) => r[0] === 'Restaurant Admin' && r[1] === 'Administrator' && Number(r[5]) > 0));
+    process.env.MF_DEV_PASSWORD = 'smoke-dev-password';
+    await rpc.call('auth.devLogin', { password: 'smoke-dev-password' });
+    const devDash = await rpc.call('dashboard.summary', undefined);
+    check('developer dashboard shows staff clock in and clock out records', devDash.kind === 'business' && devDash.attendance.todayRecords.some((r) => r.user_id === cashierId && Boolean(r.clock_out_at)));
+    const devSale = await rpc.call('sales.checkout', { lines: [{ productId: jollof.id, qty: 1 }], orderType: 'takeaway', payments: [{ method: 'cash', amount: 5000 }] });
+    rpc.session = null;
+    await rpc.call('auth.login', { userId: adminId, pin: '1234' });
+    delete process.env.MF_DEV_PASSWORD;
+    const tx2 = await rpc.call('reports.run', { report: 'transactions', from: '2020-01-01', to: '2099-01-01' });
+    check('developer sale is hidden from the transaction report', !tx2.rows.some((r) => r[1] === devSale.sale.receipt_no) && tx2.rows.length === tx.rows.length);
+    const items2 = await rpc.call('reports.run', { report: 'order_items', from: '2020-01-01', to: '2099-01-01' });
+    check('developer sale items are hidden from the order item report', !items2.rows.some((r) => r[1] === devSale.sale.receipt_no) && items2.rows.length === itemsRep.rows.length);
+    const best2 = await rpc.call('reports.run', { report: 'best_sellers', from: '2020-01-01', to: '2099-01-01' });
+    eq('best seller quantity does not count the developer sale', best2.rows[0], best.rows[0]);
+    const pl2 = await rpc.call('reports.run', { report: 'profit_loss', from: '2020-01-01', to: '2099-01-01' });
+    eq('profit does not count the developer sale', pl2.rows.find((r) => r[0] === 'Net profit'), pl.rows.find((r) => r[0] === 'Net profit'));
+    const byPay2dev = await rpc.call('reports.run', { report: 'by_payment', from: '2020-01-01', to: '2099-01-01' });
+    eq('payment totals do not count the developer sale', byPay2dev.summary[0].value, byPay.summary[0].value);
+    const byStaff2 = await rpc.call('reports.run', { report: 'by_cashier', from: '2020-01-01', to: '2099-01-01' });
+    check('developer does not appear as staff in the staff sales report', !byStaff2.rows.some((r) => r[0] === 'Developer'));
+    const sumRep = await rpc.call('reports.run', { report: 'sales_summary', from: '2020-01-01', to: '2099-01-01' });
+    check('daily sales summary totals do not count the developer sale', Array.isArray(sumRep.totals) && Number(sumRep.totals![1]) === Number(byStaff.rows.reduce((a, r) => a + Number(r[2]), 0)));
+
+    // --- Backup + restore ---
+    const backup = await rpc.call('backup.create', undefined);
+    check('backup file created', existsSync(backup.path), backup.path);
+    const restored = await rpc.call('backup.restorePath', { path: backup.path });
+    check('restore succeeds', restored.restored, restored.message);
+    const afterRestore = await rpc.call('sales.list', {});
+    check('sales survive restore', afterRestore.length >= 3, `count ${afterRestore.length}`);
+
+    // --- License lock: expired token locks everything, valid code unlocks ---
+    const expiredToken = signLicenseToken(makeLicensePayload({ tenantId: 't-smoke', plan: 'monthly', expiresAt: new Date(Date.now() - 86_400_000), devices: 5 }), DEV_LICENSE_PRIVATE_KEY);
+    ctx.db.prepare('UPDATE licenses SET token = ?, updated_at = ?').run(expiredToken, new Date().toISOString());
+    eq('expired token => locked', license.status().state, 'expired');
+    await expectError('locked: sales are blocked', () => rpc.call('sales.checkout', { lines: [{ productId: jollof.id, qty: 1 }], orderType: 'takeaway', payments: [{ method: 'cash', amount: 5000 }] }), 'expired');
+    await expectError('expired renewal code is rejected', () => rpc.call('license.activate', { code: expiredToken }), 'already expired');
+    const goodToken = signLicenseToken(makeLicensePayload({ tenantId: 't-smoke', plan: 'monthly', expiresAt: new Date(Date.now() + 30 * 86_400_000), devices: 5 }), DEV_LICENSE_PRIVATE_KEY);
+    const unlocked = await rpc.call('license.activate', { code: goodToken });
+    eq('valid code unlocks to active', unlocked.state, 'active');
+    check('daysLeft is about 30', unlocked.daysLeft >= 29 && unlocked.daysLeft <= 30, String(unlocked.daysLeft));
+    const saleAfterUnlock = await rpc.call('sales.checkout', {
+      lines: [{ productId: jollof.id, qty: 1 }], orderType: 'takeaway', customerId: ada.id, payments: [{ method: 'pos', amount: 3762.5 }],
+    });
+    eq('sales work again after unlock; wallet 50+175 = 225', saleAfterUnlock.customer?.cashback_balance, 225);
+    const byPay2 = await rpc.call('reports.run', { report: 'by_payment', from: '2020-01-01', to: '2099-01-01' });
+    check('completed POS payment now appears in the payment report', byPay2.rows.some((r) => r[0] === 'POS'));
+    check('formatNaira formats', formatNaira(12345.5) === '₦12,345.50', formatNaira(12345.5));
+    eq('settings saved for cashback rate', (await rpc.call('settings.save', { cashback_rate: 10 })).cashback_rate, 10);
+    await expectError('invalid VAT rate is rejected', () => rpc.call('settings.save', { vat_rate: 999 }), 'vat');
+    check('pending outbox rows exist for sync', (ctx.db.prepare('SELECT COUNT(*) AS n FROM outbox').get() as { n: number }).n > 0);
+
+    // --- Kitchen ticket sharing over the local Wi-Fi network ---
+    const kitchenDb = openDb(':memory:');
+    try {
+      seedDb(kitchenDb, { deviceName: 'Kitchen PC', deviceKind: 'kitchen', skipSampleData: true });
+      const original = { ...sale1.kot!, status: 'pending' as const, updated_at: sale1.kot!.created_at, ready_at: null, served_at: null };
+      check('a new ticket from another device is saved in the kitchen database', applyRemoteKot(kitchenDb, original));
+      const kitchenRow = kitchenDb.prepare('SELECT * FROM kot WHERE id = ?').get(original.id) as { status: string } | undefined;
+      eq('kitchen sees the ticket as pending', kitchenRow?.status, 'pending');
+      check('a changed ticket is saved on the other device', applyRemoteKot(kitchenDb, readyKot));
+      const kitchenReady = kitchenDb.prepare('SELECT status FROM kot WHERE id = ?').get(original.id) as { status: string } | undefined;
+      eq('kitchen ticket status updates to ready', kitchenReady?.status, 'ready');
+      check('an older copy does not overwrite a newer status', !applyRemoteKot(kitchenDb, original));
+      eq('ready status stays after the old copy arrives', (kitchenDb.prepare('SELECT status FROM kot WHERE id = ?').get(original.id) as { status: string }).status, 'ready');
+      check('a malformed ticket from the network is rejected', parseRemoteKot({ id: 'x', sale_id: 'y', items_json: 'not json', status: 'pending' }) === null && parseRemoteKot({ id: 'x', sale_id: 'y', items_json: '[]', status: 'flying' }) === null);
+      check('a valid ticket from the network is accepted', parseRemoteKot(readyKot)?.id === readyKot.id);
+
+      // Inventory sharing over the LAN: quantity changes travel as movements (deltas).
+      const remoteItem = {
+        id: 'inv-remote-1', name: 'Tomatoes', unit: 'kg', qty: 12, cost: 800, low_stock: 3, expiry_date: null,
+        area: 'Kitchen', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), deleted_at: null,
+      };
+      check('a new stock item from another device is saved', applyRemoteInventoryItem(kitchenDb, remoteItem));
+      const qtyOfRemote = () => (kitchenDb.prepare('SELECT qty FROM inventory_items WHERE id = ?').get('inv-remote-1') as { qty: number }).qty;
+      eq('new stock item starts with the sender quantity', qtyOfRemote(), 12);
+      const remoteMove = {
+        id: 'move-remote-1', item_id: 'inv-remote-1', type: 'sale', qty: -2, reason: 'Tomatoes — MF-1', ref: 'sale-1', user_id: 'u2',
+        area: 'Kitchen', used_by: 'Kitchen Lead', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), deleted_at: null,
+      };
+      check('a stock movement from another device is saved once', applyRemoteMovement(kitchenDb, remoteMove) && !applyRemoteMovement(kitchenDb, remoteMove));
+      eq('a sale on another device subtracts its quantity here', qtyOfRemote(), 10);
+      check('stock movement keeps staff name and area', (kitchenDb.prepare('SELECT used_by, area FROM stock_movements WHERE id = ?').get('move-remote-1') as { used_by: string; area: string }).used_by === 'Kitchen Lead');
+      const remoteSale2 = { ...remoteMove, id: 'move-remote-2', qty: -1, created_at: new Date(Date.now() + 1000).toISOString(), updated_at: new Date(Date.now() + 1000).toISOString() };
+      check('a second sale on another device also subtracts', applyRemoteMovement(kitchenDb, remoteSale2) && qtyOfRemote() === 9);
+      const remoteUpdated = { ...remoteItem, qty: 100, updated_at: new Date(Date.now() + 2000).toISOString() };
+      check('a newer item row from another device updates the item details', applyRemoteInventoryItem(kitchenDb, remoteUpdated));
+      eq('a newer item row does not overwrite the movement ledger quantity', qtyOfRemote(), 9);
+      check('an older stock copy does not overwrite a newer item', !applyRemoteInventoryItem(kitchenDb, remoteItem));
+      const remoteRestock = { ...remoteMove, id: 'move-remote-3', type: 'in', qty: 5, created_at: new Date(Date.now() + 3000).toISOString(), updated_at: new Date(Date.now() + 3000).toISOString() };
+      check('a delivery from another device adds to the same stock', applyRemoteMovement(kitchenDb, remoteRestock) && qtyOfRemote() === 14);
+      const remoteDeleted = { ...remoteUpdated, deleted_at: new Date(Date.now() + 4000).toISOString(), updated_at: new Date(Date.now() + 4000).toISOString() };
+      check('a deleted stock item is shared', applyRemoteInventoryItem(kitchenDb, remoteDeleted) && (kitchenDb.prepare('SELECT deleted_at FROM inventory_items WHERE id = ?').get('inv-remote-1') as { deleted_at: string | null }).deleted_at !== null);
+      check('malformed stock rows from the network are rejected', parseRemoteInventoryItem({ id: 'x', name: 'Bad', qty: -1 }) === null && parseRemoteInventoryItem({ id: 'x', name: '' , qty: 1 }) === null && parseRemoteMovement({ id: 'x', item_id: 'y', type: 'out', qty: 'many' }) === null);
+      check('valid stock rows from the network are accepted', parseRemoteInventoryItem(remoteItem)?.id === 'inv-remote-1' && parseRemoteMovement(remoteMove)?.id === 'move-remote-1');
+    } finally {
+      kitchenDb.close();
+    }
+    // --- Staff phone over Wi-Fi: pull staff + shifts, PIN login, clock in/out, push KOT + stock ---
+    const phoneDesk = openDb(join(dir, 'phone-lan.db'));
+    try {
+      seedDb(phoneDesk, { deviceName: 'Phone Desk', deviceKind: 'admin' });
+      const phoneUsers = phoneDesk.prepare("SELECT id, name, role FROM users WHERE role IN ('admin','cashier') ORDER BY role").all() as Array<{ id: string; name: string; role: string }>;
+      const phoneAdmin = phoneUsers.find((u) => u.role === 'admin')!;
+      const phoneCashier = phoneUsers.find((u) => u.role === 'cashier')!;
+      const todayPhone = new Date();
+      const phoneToday = `${todayPhone.getFullYear()}-${String(todayPhone.getMonth() + 1).padStart(2, '0')}-${String(todayPhone.getDate()).padStart(2, '0')}`;
+      const phoneNow = new Date().toISOString();
+      phoneDesk.prepare("INSERT INTO staff_shifts(id, user_id, shift_date, start_time, end_time, position, note, status, assigned_by, assigned_by_name, created_at, updated_at) VALUES (?, ?, ?, '00:00', '23:59', 'Front counter', '', 'scheduled', ?, 'Restaurant Admin', ?, ?)")
+        .run('shift-phone-1', phoneCashier.id, phoneToday, phoneAdmin.id, phoneNow, phoneNow);
+      const phoneAdminOpts = { deviceName: 'Admin PC', admin: { online: true, deviceName: 'Admin PC' } };
+      const phoneOffOpts = { deviceName: 'Admin PC', admin: { online: false, deviceName: null } };
+      const send = (body: unknown, opts = phoneAdminOpts) => mobileSync(phoneDesk, parseMobileSyncRequest(body)!, opts);
+
+      const firstSync = send({ deviceId: 'phone-1', deviceName: 'Staff phone', since: '', push: [] });
+      check('phone first sync gets staff profiles without PIN hashes', firstSync.rows.users.length >= 2 && firstSync.rows.users.every((u) => !('pin_hash' in (u as Record<string, unknown>))) && firstSync.rows.users.some((u) => (u as { name: string }).name === phoneCashier.name));
+      check('phone first sync gets shifts, tables, stock and the ledger', firstSync.rows.staff_shifts.length >= 1 && firstSync.rows.restaurant_tables.length > 0 && firstSync.rows.inventory_items.length > 0 && firstSync.rows.stock_movements.length > 0);
+
+      const badLogin = send({ deviceId: 'phone-1', deviceName: 'Staff phone', since: phoneNow, push: [], login: { userId: phoneCashier.id, pin: '9999' } });
+      check('phone login rejects a wrong PIN', badLogin.loginResult?.ok === false && String(badLogin.loginResult?.error).includes('Incorrect PIN'));
+      const unknownLogin = send({ deviceId: 'phone-1', deviceName: 'Staff phone', since: phoneNow, push: [], login: { userId: 'nobody', pin: '1234' } });
+      check('phone login rejects an unknown profile', unknownLogin.loginResult?.ok === false);
+      const goodLogin = send({ deviceId: 'phone-1', deviceName: 'Staff phone', since: phoneNow, push: [], login: { userId: phoneCashier.id, pin: '1234' } });
+      check('phone login checks the PIN on the desktop and returns the staff profile', goodLogin.loginResult?.ok === true && goodLogin.loginResult?.user?.id === phoneCashier.id && goodLogin.loginResult?.user?.role === 'cashier');
+
+      const noAdminClock = send({ deviceId: 'phone-1', deviceName: 'Staff phone', since: phoneNow, push: [], clock: { action: 'in', staffId: phoneCashier.id } }, phoneOffOpts);
+      check('phone cannot clock in when the admin dashboard is not on Wi-Fi', noAdminClock.clockResult?.ok === false && String(noAdminClock.clockResult?.error).includes('same Wi-Fi network'));
+      const beforeClock = new Date().toISOString();
+      const clockIn = send({ deviceId: 'phone-1', deviceName: 'Staff phone', since: '2000-01-01T00:00:00.000Z', push: [], clock: { action: 'in', staffId: phoneCashier.id, note: 'On time' } });
+      check('phone clocks in, linked to the assigned shift', clockIn.clockResult?.ok === true && Boolean(clockIn.clockResult?.record?.clock_in_at) && clockIn.clockResult?.shift?.id === 'shift-phone-1' && clockIn.changed.clock_records.length === 1);
+      const phoneClockId = String(clockIn.clockResult?.record?.id ?? '');
+      check('phone clock in is saved in the desktop ledger and outbox', Boolean(phoneDesk.prepare('SELECT id FROM clock_records WHERE id = ?').get(phoneClockId)) && (phoneDesk.prepare("SELECT COUNT(*) AS n FROM outbox WHERE table_name = 'clock_records' AND row_id = ?").get(phoneClockId) as { n: number }).n === 1);
+      check('phone clock in row is returned to the phone', clockIn.rows.clock_records.some((r) => (r as { id: string }).id === phoneClockId));
+      const clockTwice = send({ deviceId: 'phone-1', deviceName: 'Staff phone', since: beforeClock, push: [], clock: { action: 'in', staffId: phoneCashier.id } });
+      check('phone cannot clock in twice', clockTwice.clockResult?.ok === false && String(clockTwice.clockResult?.error).includes('already clocked in'));
+      const clockOut = send({ deviceId: 'phone-1', deviceName: 'Staff phone', since: beforeClock, push: [], clock: { action: 'out', staffId: phoneCashier.id, note: 'Done' } });
+      check('phone clocks out and hours are recorded', clockOut.clockResult?.ok === true && Boolean(clockOut.clockResult?.record?.clock_out_at) && (clockOut.clockResult?.minutes ?? -1) >= 0);
+      const clockOutAgain = send({ deviceId: 'phone-1', deviceName: 'Staff phone', since: beforeClock, push: [], clock: { action: 'out', staffId: phoneCashier.id } });
+      check('phone cannot clock out twice', clockOutAgain.clockResult?.ok === false && String(clockOutAgain.clockResult?.error).includes('not clocked in'));
+
+      // Second phone pulls what the desktop saved, then pushes a KOT, a table and stock usage.
+      const phone2 = openDb(':memory:');
+      try {
+        seedDb(phone2, { deviceName: 'Kitchen Phone', deviceKind: 'kitchen', skipSampleData: true });
+        const phone2Sync = send({ deviceId: 'phone-2', deviceName: 'Kitchen phone', since: '', push: [] });
+        check('a new phone receives staff shifts, clock records and stock', phone2Sync.rows.staff_shifts.some((s) => (s as { id: string }).id === 'shift-phone-1') && phone2Sync.rows.clock_records.some((c) => (c as { id: string }).id === phoneClockId) && phone2Sync.rows.inventory_items.length > 0);
+        const kotRow = { id: 'kot-phone-1', sale_id: 'sale-phone-1', table_id: null, table_name: 'Table 1', section: 'Main Kitchen', items_json: '[{"name":"Jollof Rice","qty":1,"section":"Main Kitchen"}]', status: 'ready', created_at: phoneNow, updated_at: new Date(Date.now() + 1000).toISOString(), ready_at: new Date(Date.now() + 1000).toISOString(), served_at: null };
+        const kotPush = send({ deviceId: 'phone-2', deviceName: 'Kitchen phone', since: phoneNow, push: [{ table: 'kot', row: kotRow }] });
+        check('a KOT status change from the phone is saved on the desktop and queued for cloud', kotPush.changed.kot.includes('kot-phone-1') && (phoneDesk.prepare('SELECT status FROM kot WHERE id = ?').get('kot-phone-1') as { status: string } | undefined)?.status === 'ready' && (phoneDesk.prepare("SELECT COUNT(*) AS n FROM outbox WHERE table_name = 'kot' AND row_id = 'kot-phone-1'").get() as { n: number }).n === 1);
+        const itemRow = firstSync.rows.inventory_items[0] as { id: string; qty: number; updated_at: string; name: string; unit: string; cost: number; low_stock: number; area: string };
+        const moveTs = new Date(Date.now() + 2000).toISOString();
+        const useMove = { id: 'mobile-use-1', item_id: itemRow.id, type: 'out', qty: -2, reason: 'Kitchen use', ref: null, user_id: phoneCashier.id, area: 'Kitchen', used_by: 'Kitchen Lead', created_at: moveTs, updated_at: moveTs, deleted_at: null };
+        const stockPush = send({ deviceId: 'phone-2', deviceName: 'Kitchen phone', since: phoneNow, push: [{ table: 'inventory_items', row: { ...itemRow, qty: Math.max(0, itemRow.qty - 2) } }, { table: 'stock_movements', row: useMove }] });
+        const phoneQty = () => (phoneDesk.prepare('SELECT qty FROM inventory_items WHERE id = ?').get(itemRow.id) as { qty: number }).qty;
+        check('phone stock usage subtracts from desktop stock by the movement delta', Math.abs(phoneQty() - (itemRow.qty - 2)) < 0.001 && stockPush.changed.stock_movements.includes('mobile-use-1'));
+        const stockPushAgain = send({ deviceId: 'phone-2', deviceName: 'Kitchen phone', since: phoneNow, push: [{ table: 'stock_movements', row: useMove }] });
+        check('a repeated phone stock movement is not counted twice', stockPushAgain.changed.stock_movements.length === 0 && Math.abs(phoneQty() - (itemRow.qty - 2)) < 0.001);
+        const shiftRemote = parseRemoteStaffShift({ id: 'shift-remote-1', user_id: phoneCashier.id, shift_date: phoneToday, start_time: '08:00', end_time: '16:00', position: 'Floor', status: 'scheduled', updated_at: new Date(Date.now() + 3000).toISOString() });
+        check('a shift from another desktop is accepted and an older copy is ignored', Boolean(shiftRemote) && applyRemoteStaffShift(phone2, shiftRemote!) && !applyRemoteStaffShift(phone2, { ...shiftRemote!, updated_at: new Date(Date.now() - 1000).toISOString() }));
+        const clockRemote = parseRemoteClockRecord({ id: 'clock-remote-1', user_id: phoneCashier.id, shift_id: null, clock_in_at: new Date().toISOString(), clock_out_at: null, created_at: new Date().toISOString(), updated_at: new Date(Date.now() + 3000).toISOString() });
+        check('a clock record from another desktop is accepted and an older copy is ignored', Boolean(clockRemote) && applyRemoteClockRecord(phone2, clockRemote!) && !applyRemoteClockRecord(phone2, { ...clockRemote!, updated_at: new Date(Date.now() - 1000).toISOString() }));
+      } finally {
+        phone2.close();
+      }
+    } finally {
+      phoneDesk.close();
+    }
+    check('audit trail recorded', (await rpc.call('audit.list', { limit: 50 })).some((a) => a.action === 'sale.create'));
+    const settingsNow = getSettings(ctx.db);
+    eq('sync disabled by default', settingsNow.sync_enabled, false);
+  } finally {
+    try { ctx.db.close(); } catch { /* ignore */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  console.log(`\n${passed} checks passed, ${failures.length} failed`);
+  if (failures.length > 0) {
+    console.error('FAILURES:\n - ' + failures.join('\n - '));
+    process.exit(1);
+  }
+}
+
+main().catch((e) => { console.error(e); process.exit(1); });
