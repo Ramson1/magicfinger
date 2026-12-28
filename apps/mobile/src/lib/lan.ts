@@ -108,19 +108,22 @@ async function request(url: string, init: RequestInit, timeoutMs: number): Promi
   }
 }
 
+let lastPingError: string | null = null;
 async function pingAt(host: string, port: number, timeoutMs: number): Promise<PingInfo | null> {
   try {
     const res = await request(`http://${host}:${port}/mobile/ping`, { method: 'GET' }, timeoutMs);
-    if (!res.ok) return null;
+    if (!res.ok) { lastPingError = `HTTP ${res.status}`; return null; }
     const data = (await res.json()) as Partial<PingInfo> & { ok?: boolean };
-    if (!data || data.ok !== true) return null;
+    if (!data || data.ok !== true) { lastPingError = 'bad reply'; return null; }
+    lastPingError = null;
     return {
       deviceId: String(data.deviceId ?? ''),
       deviceName: String(data.deviceName ?? 'Desktop'),
       adminOnline: Boolean(data.adminOnline),
       adminDeviceName: typeof data.adminDeviceName === 'string' ? data.adminDeviceName : null,
     };
-  } catch {
+  } catch (e) {
+    lastPingError = e instanceof Error ? (e.name === 'AbortError' ? 'timed out' : e.message) : String(e);
     return null;
   }
 }
@@ -217,7 +220,7 @@ export async function scanNetwork(onUpdate?: (found: DiscoveredDesktop[]) => voi
 export async function connectToDesktop(host: string, port: number): Promise<LanStatus> {
   const ping = await pingAt(host, port, 1500);
   if (!ping) {
-    setStatus({ host: `${host}:${port}`, configured: true, online: false, error: 'The admin computer did not answer. Check that it is open and on the same Wi-Fi.' });
+    setStatus({ host: `${host}:${port}`, configured: true, online: false, error: `The admin computer did not answer (${lastPingError ?? 'no reply'}). Check that it is open and on the same Wi-Fi.` });
     return status;
   }
   await setState('lan_host', `${host}:${port}`);
@@ -308,15 +311,13 @@ export async function configureDesktop(input: string): Promise<LanStatus> {
   const ports = port ? [port] : LAN_PORTS;
   let found: { port: number; ping: PingInfo } | null = null;
   for (const p of ports) {
-    const ping = await pingAt(host, p, 900);
-    if (ping) {
-      found = { port: p, ping };
-      break;
-    }
+    const ping = await pingAt(host, p, 1500);
+    if (ping) { found = { port: p, ping }; break; }
   }
+  const lastReason = lastPingError ?? 'no answer';
   if (!found) {
     await setState('lan_host', '');
-    setStatus({ host: raw, configured: false, online: false, error: 'No desktop found at that address. Check the address on the admin computer and that both are on the same Wi-Fi.' });
+    setStatus({ host: raw, configured: false, online: false, error: `No desktop found at ${host}. Last try: ${lastReason}. Check the address on the admin computer and that both are on the same Wi-Fi.` });
     return status;
   }
   await setState('lan_host', `${host}:${found.port}`);

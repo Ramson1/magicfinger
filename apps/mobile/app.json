@@ -15,10 +15,16 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.magicfinger.staff",
+      "infoPlist": {
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
+      },
       "icon": "./assets/icon.png"
     },
     "android": {
       "package": "com.magicfinger.staff",
+      "usesCleartextTraffic": true,
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#ffffff"

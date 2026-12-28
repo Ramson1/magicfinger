@@ -797,7 +797,28 @@ export class LanChat {
 
   /** Address and port staff phones use to reach this desktop on the Wi-Fi network. */
   info(): { port: number; addresses: string[] } {
-    return { port: this.httpPort, addresses: this.localAddresses().filter((a) => !a.startsWith('127.')) };
+    return { port: this.httpPort, addresses: this.reachableAddresses() };
+  }
+
+  /** IPv4 addresses of real network adapters (Wi-Fi / Ethernet), not virtual ones. */
+  private reachableAddresses(): string[] {
+    const virtual = /virtual|vmware|vbox|hyper-v|vEthernet|bluetooth|docker|wsl|loopback/i;
+    const list: string[] = [];
+    try {
+      for (const [name, addrs] of Object.entries(networkInterfaces())) {
+        if (virtual.test(name)) continue;
+        for (const a of addrs ?? []) {
+          if (a.family !== 'IPv4' || a.internal) continue;
+          if (a.address.startsWith('127.') || a.address.startsWith('169.254.')) continue;
+          list.push(a.address);
+        }
+      }
+    } catch { /* ignore */ }
+    // Fall back to all non-loopback addresses when nothing matched (e.g. odd adapter names).
+    if (list.length === 0) {
+      for (const a of this.localAddresses()) if (!a.startsWith('127.') && !a.startsWith('169.254.')) list.push(a);
+    }
+    return [...new Set(list)];
   }
 
   /** Web addresses of every desktop found on the Wi-Fi network. */
