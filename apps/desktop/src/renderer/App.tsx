@@ -10,6 +10,7 @@ import { AppContext, ROLE_AVATAR, type AppContextValue, type PageKey } from './l
 import { timeAgo } from './lib/format';
 import { applyTheme } from './lib/theme';
 import { Button, ToastProvider } from './components/ui';
+import UpdateModal from './components/UpdateModal';
 import logo from './assets/logo.png';
 import Login from './pages/Login';
 import LockScreen from './pages/LockScreen';
@@ -375,6 +376,7 @@ export default function App() {
     <ToastProvider>
       <Backdrop />
       <Shell />
+      <UpdateModal />
     </ToastProvider>
   );
 }

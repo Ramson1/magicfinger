@@ -16,9 +16,10 @@
  *    (sale deduction, use, delivery, waste, edit or delete) reaches every device at once.
  */
 import { createSocket, type Socket as UdpSocket } from 'node:dgram';
+import { createReadStream } from 'node:fs';
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { networkInterfaces } from 'node:os';
-import { DEFAULT_SETTINGS, genId, isSyncedSettingKey, localDateKey, nowIso, type Role } from '@magicfinger/core';
+import { DEFAULT_SETTINGS, genId, isSyncedSettingKey, localDateKey, nowIso, type Role, type UpdateManifest } from '@magicfinger/core';
 import { audit, outbox, verifyPin, type Db } from './db';
 import { bumpAfter, maxIso, mergeRow, sameRow, type SyncRow } from './merge';
 import type { ChatMessageRow, ChatPeer, ClockRecordRow, InventoryItemRow, KotRow, StaffShiftRow, StockMovementRow, TableRow } from '../shared/types';
@@ -48,6 +49,10 @@ interface LanChatOptions {
   emit: (name: string, payload: unknown) => void;
   /** Run a desktop RPC action as the staff member signed in on a phone (owner roles). */
   rpcAs?: (user: { id: string; name: string; role: Role; username?: string }, method: string, params: unknown) => Promise<unknown>;
+  /** Saved app update manifest, shared with phones and other desktops on the Wi-Fi. */
+  getUpdateManifest?: () => UpdateManifest | null;
+  /** An update file kept on this computer, shared with devices that have no internet. */
+  getUpdateFile?: (platformKey: string, version: string) => { path: string; filename: string; size: number } | null;
 }
 
 interface PeerRecord {
@@ -795,6 +800,11 @@ export class LanChat {
     return { port: this.httpPort, addresses: this.localAddresses().filter((a) => !a.startsWith('127.')) };
   }
 
+  /** Web addresses of every desktop found on the Wi-Fi network. */
+  peerUrls(): string[] {
+    return [...this.peerMap.values()].map((p) => `http://${p.address}:${p.port}`);
+  }
+
   // ---------------------------------------------------------------------------
   // HTTP endpoint (receives messages and kitchen tickets from peers on the LAN)
   // ---------------------------------------------------------------------------
@@ -953,6 +963,31 @@ export class LanChat {
           reply(400, { ok: false });
         }
       });
+      return;
+    }
+    if (req.method === 'GET' && req.url === '/update/manifest') {
+      const manifest = this.opts.getUpdateManifest?.() ?? null;
+      if (!manifest) { reply(404, { ok: false }); return; }
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(manifest));
+      return;
+    }
+    const updateFile = /^\/update\/file\/([A-Za-z0-9]+)\/([^/?#]+)$/.exec((req.url ?? '').split('?')[0]);
+    if (updateFile && (req.method === 'GET' || req.method === 'HEAD')) {
+      let version = '';
+      try { version = decodeURIComponent(updateFile[2]); } catch { version = ''; }
+      const file = version ? this.opts.getUpdateFile?.(updateFile[1], version) ?? null : null;
+      if (!file) { reply(404, { ok: false }); return; }
+      res.writeHead(200, {
+        'content-type': 'application/octet-stream',
+        'content-length': file.size,
+        'cache-control': 'no-store',
+        'content-disposition': `attachment; filename="${file.filename.replace(/"/g, '')}"`,
+      });
+      if (req.method === 'HEAD') { res.end(); return; }
+      const stream = createReadStream(file.path);
+      stream.on('error', () => res.destroy());
+      stream.pipe(res);
       return;
     }
     if (req.method === 'GET' && req.url === '/mobile/ping') {

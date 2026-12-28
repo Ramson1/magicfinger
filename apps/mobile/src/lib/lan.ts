@@ -140,6 +140,12 @@ async function resolveDesktop(): Promise<{ host: string; port: number; ping: Pin
   return ping ? { host, port: cached, ping } : null;
 }
 
+/** Base address of the desktop app on the Wi-Fi network, for example http://192.168.1.5:47812. */
+export async function getLanBaseUrl(): Promise<string | null> {
+  const resolved = await resolveDesktop();
+  return resolved ? `http://${resolved.host}:${resolved.port}` : null;
+}
+
 /** The phone's own IPv4 address on the Wi-Fi network it is connected to now. */
 export async function getDeviceIp(): Promise<string> {
   try {

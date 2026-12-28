@@ -207,6 +207,26 @@ Void, refund, and discount above the cashier limit require an admin/manager PIN 
 - See `docs/SYNC-AND-LICENSING.md` for the full flow. Never weaken the lock to make a
   feature convenient.
 
+## 7b. App updates (no app store)
+
+- Updates use only GitHub (`releases/manifest.json` and GitHub Release files) and the
+  restaurant Wi-Fi. No Play Store or App Store. See `docs/UPDATES.md`.
+- `packages/core/src/updates.ts` has the manifest types, version compare and the forced rule:
+  the update box can be closed until `published_at + force_after_days` (default 3 days). After
+  that it cannot be closed until the device updates. The rule uses the saved `published_at`,
+  so it works offline.
+- Desktop: `apps/desktop/src/main/updates.ts` (`UpdateManager`) caches the manifest in
+  `sync_state` key `app_update_manifest`, downloads the file to
+  `<userData>/updates/<platform>/<version>/`, checks SHA-256, and shares it over LAN
+  (`/update/manifest`, `/update/file/<platform>/<version>`, GET/HEAD). `update.status/check/download/install`
+  are public and allowed on the expired-license lock screen. `components/UpdateModal.tsx`
+  renders in `App.tsx` above all screens.
+- Mobile: `src/lib/updates.ts` reads the manifest from GitHub, then the Wi-Fi desktop
+  (`getLanBaseUrl()`), then its saved copy. `src/screens/UpdateModal.tsx` shows above all
+  screens; Android opens the APK link in the browser (Wi-Fi file first when available).
+- Publish with `npm run release:update -- --platform desktop|mobile --version X --file key=path --notes "..." [--upload] [--push]`.
+  Bump `apps/desktop/package.json` and `apps/mobile/app.json` version before building.
+
 ## 8. Design system (UI)
 
 - Visual language: **iOS 26 "Liquid Glass"**. Large radii (20–32px panels, pill buttons),

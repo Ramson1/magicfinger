@@ -44,6 +44,7 @@ import type {
   RecipeRow, ReportKind, ReportResult, SaleDetail, SaleItemRow, SalePaymentRow, SaleRow, SaleWithMeta, SessionUser,
   Settings as SettingsType, ShiftCloseResult, ShiftRow, StaffInput, StaffRow, StockMovementRow, TableRow, TopCustomer,
 } from '../shared/types';
+import type { UpdateStatus } from '@magicfinger/core';
 import type { RpcMethod, RpcParams, RpcResult } from '../shared/rpc';
 import { buildTransferBundle, importTransferBundle, parseTransferBundle } from './transfer';
 
@@ -67,6 +68,13 @@ export interface RpcContext {
     publishSettings: (rows: Array<{ id: string; value: string; updated_at: string }>) => void;
     info: () => { port: number; addresses: string[] };
   };
+  /** App updates for this device. Works before sign in and when the license expired. */
+  updates?: () => {
+    status: () => UpdateStatus;
+    check: () => Promise<UpdateStatus>;
+    download: () => Promise<UpdateStatus>;
+    install: () => Promise<{ ok: boolean; message: string }>;
+  };
   emit: (name: string, payload: unknown) => void;
   pickSavePath: (defaultName: string) => Promise<string | null>;
   pickOpenPath: () => Promise<string | null>;
@@ -79,10 +87,12 @@ export interface RpcContext {
 
 const PUBLIC_METHODS = new Set<RpcMethod>([
   'app.bootstrap', 'auth.profiles', 'auth.login', 'auth.devLogin', 'auth.session', 'auth.logout', 'license.status', 'license.activate', 'license.plans', 'lan.info',
+  'update.status', 'update.check', 'update.download', 'update.install',
 ]);
 const LOCKED_ALLOWED = new Set<RpcMethod>([
   'app.bootstrap', 'auth.profiles', 'auth.login', 'auth.devLogin', 'auth.session', 'auth.logout', 'license.status', 'license.activate',
   'license.plans', 'license.startPayment', 'license.verifyPayment', 'lan.info',
+  'update.status', 'update.check', 'update.download', 'update.install',
 ]);
 
 const PERMISSIONS: Partial<Record<RpcMethod, Permission>> = {
@@ -1671,6 +1681,24 @@ export class RpcServer {
 
     // ---- License -----------------------------------------------------------
 
+    'update.status': (): UpdateStatus => {
+      if (!this.ctx.updates) throw new Error('Update service is not ready yet.');
+      return this.ctx.updates().status();
+    },
+    'update.check': async (): Promise<UpdateStatus> => {
+      if (!this.ctx.updates) throw new Error('Update service is not ready yet.');
+      return await this.ctx.updates().check();
+    },
+    'update.download': async (): Promise<UpdateStatus> => {
+      if (!this.ctx.updates) throw new Error('Update service is not ready yet.');
+      return await this.ctx.updates().download();
+    },
+    'update.install': async (): Promise<{ ok: boolean; message: string }> => {
+      if (!this.ctx.updates) throw new Error('Update service is not ready yet.');
+      const actor = this.actor();
+      audit(this.db, actor, 'update.install', 'app', null, `v${this.ctx.updates().status().latestVersion ?? ''}`);
+      return await this.ctx.updates().install();
+    },
     'license.status': () => this.ctx.getLicense().status(),
 
     'license.activate': (p: { code: string }): import('@magicfinger/core/license').LicenseStatus => {

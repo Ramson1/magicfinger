@@ -1,4 +1,4 @@
-import type { SyncStatus } from '@magicfinger/core';
+import type { SyncStatus, UpdateStatus } from '@magicfinger/core';
 import type { LicenseStatus } from '@magicfinger/core/license';
 import type {
   AuditRow, BackupInfo, Bootstrap, CartLineInput, CashbackLedgerRow as _unused, CategoryRow, ChatListResult, ChatMessageRow, CheckoutPayload,
@@ -129,6 +129,11 @@ export interface RpcContract {
   'license.saveSubscription': Method<SubscriptionInput, SubscriptionRow>;
   'license.deleteSubscription': Method<{ id: string }, { removed: boolean; message: string }>;
 
+  'update.status': Method<undefined, UpdateStatus>;
+  'update.check': Method<undefined, UpdateStatus>;
+  'update.download': Method<undefined, UpdateStatus>;
+  'update.install': Method<undefined, { ok: boolean; message: string }>;
+
   'settings.get': Method<undefined, import('@magicfinger/core').Settings>;
   'settings.save': Method<Record<string, unknown>, import('@magicfinger/core').Settings>;
 }
@@ -153,5 +158,6 @@ export const RPC_METHODS: RpcMethod[] = [
   'backup.create', 'backup.export', 'backup.restorePick', 'backup.restorePath', 'backup.list', 'transfer.export', 'transfer.importPick', 'dev.sql', 'license.status',
   'license.activate', 'license.plans', 'license.startPayment', 'license.verifyPayment', 'license.savePlans',
   'license.subscriptions', 'license.saveSubscription', 'license.deleteSubscription',
+  'update.status', 'update.check', 'update.download', 'update.install',
   'settings.get', 'settings.save',
 ];

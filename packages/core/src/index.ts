@@ -7,4 +7,5 @@ export * from './sync.ts';
 export * from './keys.ts';
 export * from './payments.ts';
 export * from './inventory.ts';
+export * from './updates.ts';
 // license.ts uses node:crypto — import it explicitly from '@magicfinger/core/license' in main only.

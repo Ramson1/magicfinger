@@ -18,6 +18,7 @@ import ShiftsScreen from './src/screens/ShiftsScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
 import DesktopToolsScreen from './src/screens/DesktopToolsScreen';
 import OnboardingTour from './src/screens/OnboardingTour';
+import UpdateModal from './src/screens/UpdateModal';
 
 type Tab = 'kitchen' | 'tables' | 'inventory' | 'shifts' | 'tools' | 'settings';
 const TAB_TITLE: Record<Tab, string> = { kitchen: 'Kitchen Tickets', tables: 'Tables', inventory: 'Inventory', shifts: 'My Shift', tools: 'Desktop Tools', settings: 'Settings' };
@@ -492,6 +493,7 @@ export default function App() {
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <AppInner />
+      <UpdateModal />
     </SafeAreaProvider>
   );
 }

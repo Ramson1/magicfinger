@@ -32,12 +32,14 @@ import { LicenseManager } from './license';
 import { SyncWorker } from './sync';
 import { RpcServer, type RpcContext } from './rpc';
 import { LanChat } from './lan-chat';
+import { UpdateManager } from './updates';
 
 let mainWindow: BrowserWindow | null = null;
 let rpc: RpcServer | null = null;
 let license: LicenseManager | null = null;
 let syncWorker: SyncWorker | null = null;
 let lanChat: LanChat | null = null;
+let updates: UpdateManager | null = null;
 
 const isDev = Boolean(process.env.MF_DEV_URL);
 
@@ -189,6 +191,16 @@ app.whenReady().then(() => {
     },
   };
 
+  const updateManager = new UpdateManager({
+    getDb: () => ctx.db,
+    dataDir,
+    appVersion: app.getVersion(),
+    lanPeers: () => lanChat?.peerUrls() ?? [],
+    emit,
+  });
+  updates = updateManager;
+  ctx.updates = () => updateManager;
+
   rpc = new RpcServer(ctx);
   sync.start();
 
@@ -205,8 +217,11 @@ app.whenReady().then(() => {
       return await server.call(method as never, params as never);
     },
     emit,
+    getUpdateManifest: () => updateManager.cachedManifest(),
+    getUpdateFile: (platformKey, version) => updateManager.serveFile(platformKey, version),
   });
   lanChat.start();
+  updateManager.start();
 
   ipcMain.handle('rpc', async (_event, method: string, params: unknown) => {
     try {
@@ -227,5 +242,6 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   syncWorker?.stop();
   lanChat?.stop();
+  updates?.stop();
   if (process.platform !== 'darwin') app.quit();
 });
