@@ -668,3 +668,14 @@ a { color: var(--accent-ink); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* Developer credit: Design & Developed by BLACK-BOX TECH */
+.brand-credit { display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px 4px 5px; border-radius: var(--r-pill); font-size: 11.5px; font-weight: 600; color: var(--ink-3); text-decoration: none; line-height: 1.2; cursor: pointer; transition: background 180ms var(--ease), color 180ms var(--ease); }
+.brand-credit:hover { color: var(--ink); background: rgba(90, 60, 40, 0.07); }
+.brand-credit:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.brand-credit b { font-weight: 800; color: var(--ink-2); letter-spacing: 0.2px; }
+.brand-credit-logo { display: inline-flex; width: 20px; height: 20px; flex-shrink: 0; padding: 2px; border-radius: 999px; background: #ffffff; border: 1px solid rgba(0, 0, 0, 0.1); align-items: center; justify-content: center; }
+.brand-credit-logo img { width: 100%; height: 100%; object-fit: contain; display: block; }
+[data-theme="dark"] .brand-credit:hover { background: rgba(255, 255, 255, 0.09); }
+[data-theme="dark"] .brand-credit b { color: var(--ink); }
+@media print { .brand-credit { display: none !important; } }

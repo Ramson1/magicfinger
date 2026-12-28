@@ -11,6 +11,7 @@ import { timeAgo } from './lib/format';
 import { applyTheme } from './lib/theme';
 import { Button, ToastProvider } from './components/ui';
 import UpdateModal from './components/UpdateModal';
+import BrandCredit from './components/BrandCredit';
 import logo from './assets/logo.png';
 import Login from './pages/Login';
 import LockScreen from './pages/LockScreen';
@@ -329,6 +330,7 @@ function Shell() {
                 <LogOut size={15} />
               </button>
             </div>
+            <BrandCredit style={{ alignSelf: 'center', marginTop: 2 }} />
           </div>
         </aside>
 

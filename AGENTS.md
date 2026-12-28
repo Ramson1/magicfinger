@@ -26,6 +26,12 @@ The restaurant name is **Magic Finger Restaurant**. The real owner logo is in
 `logo.png` in the repo root). The brand color is **orange `#f4a732`**, sampled from the
 logo fill. Do not rename the brand.
 
+The developer credit is **Design & Developed by BLACK-BOX TECH** with the BLACK-BOX logo
+(`apps/desktop/src/renderer/assets/blackbox-logo.png`, `apps/mobile/assets/blackbox-logo.png`).
+It shows on the desktop sidebar, login, lock and Settings screens, and on the mobile login,
+lock, main, Settings screens. Clicking it opens `https://blackboxtech.online`. Keep this
+credit on every new screen footer.
+
 ## 2. Repository map
 
 ```

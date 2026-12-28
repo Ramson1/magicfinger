@@ -5,6 +5,7 @@ import type { LicenseStatus } from '@magicfinger/core/license';
 import { api } from '../lib/api';
 import { Button, Field, Input } from '../components/ui';
 import { SubscriptionPay } from '../components/SubscriptionPay';
+import BrandCredit from '../components/BrandCredit';
 import logo from '../assets/logo.png';
 import type { SessionUser } from '../../shared/types';
 
@@ -73,6 +74,7 @@ export default function LockScreen({ license, session, onUnlocked, onSignIn, onS
         ) : (
           <Button variant="glass" onClick={onSignIn}>Sign in as administrator to renew online</Button>
         )}
+        <BrandCredit style={{ marginTop: 14 }} />
       </div>
     </div>
   );

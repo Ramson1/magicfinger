@@ -10,6 +10,7 @@ import {
 } from '../lib/lan';
 import { syncNow, type MobileSyncStatus } from '../lib/sync';
 import { exportDataFile, importDataFile } from '../lib/transfer';
+import BrandCredit from '../components/BrandCredit';
 
 const MODES: ThemeMode[] = ['light', 'dark', 'auto'];
 const MODE_LABEL: Record<ThemeMode, string> = { light: 'Light', dark: 'Dark', auto: 'Auto' };
@@ -367,6 +368,7 @@ export default function SettingsScreen({
         ))}
       </View>
 
+      <BrandCredit />
       <Pressable style={styles.signOutBtn} onPress={onSignOut}>
         <Text style={styles.signOutText}>Sign out</Text>
       </Pressable>

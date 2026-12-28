@@ -19,6 +19,7 @@ import SettingsScreen from './src/screens/SettingsScreen';
 import DesktopToolsScreen from './src/screens/DesktopToolsScreen';
 import OnboardingTour from './src/screens/OnboardingTour';
 import UpdateModal from './src/screens/UpdateModal';
+import BrandCredit from './src/components/BrandCredit';
 
 type Tab = 'kitchen' | 'tables' | 'inventory' | 'shifts' | 'tools' | 'settings';
 const TAB_TITLE: Record<Tab, string> = { kitchen: 'Kitchen Tickets', tables: 'Tables', inventory: 'Inventory', shifts: 'My Shift', tools: 'Desktop Tools', settings: 'Settings' };
@@ -310,6 +311,7 @@ function AppInner() {
                 This device is locked. Ask the admin to renew the restaurant subscription. The app unlocks after the next sync.
               </Text>
               {themeRow()}
+              <BrandCredit />
             </View>
           </View>
         </View>
@@ -438,6 +440,7 @@ function AppInner() {
               </Text>
             </View>
             {themeRow()}
+            <BrandCredit />
               </>
             )}
           </ScrollView>
@@ -470,6 +473,7 @@ function AppInner() {
           {tab === 'settings' && <SettingsScreen staff={{ id: staff.id, name: staff.name, role: staff.role }} lan={lan} sync={sync} onSignOut={signOut} onShowTour={() => setTourOpen(true)} />}
         </View>
 
+        <BrandCredit compact />
         <View style={styles.tabBar}>
           {TABS.filter((item) => item.key !== 'tools' || isOwner).map((item) => (
             <Pressable

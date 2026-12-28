@@ -5,6 +5,7 @@ import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { fmtDateTime, timeAgo } from '../lib/format';
 import { Button, Card, ConfirmDialog, EmptyState, Field, Input, PageHeader, PasswordInput, Pill, SearchInput, Segmented, Select, Textarea, Toggle, useAction, useLoad, useToast } from '../components/ui';
+import BrandCredit from '../components/BrandCredit';
 import type { AuditRow, BackupInfo, Bootstrap, LanMobileInfo } from '../../shared/types';
 
 type Tab = 'restaurant' | 'bank' | 'appearance' | 'cashback' | 'backup' | 'security';
@@ -331,6 +332,7 @@ export default function SettingsPage() {
         )}
       </Card>
 
+      <BrandCredit style={{ alignSelf: 'center' }} />
       <div className="muted small">Magic Finger Restaurant OS v{boot?.app.version ?? '0.1.0'} · {boot?.app.platform ?? ''} · data stays on this computer</div>
 
       <ConfirmDialog

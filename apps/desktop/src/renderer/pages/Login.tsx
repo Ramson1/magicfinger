@@ -3,6 +3,7 @@ import { ArrowLeft, LogIn, ShieldCheck } from 'lucide-react';
 import { api } from '../lib/api';
 import { ROLE_AVATAR } from '../lib/app-context';
 import { Button, Field, Input, PasswordInput } from '../components/ui';
+import BrandCredit from '../components/BrandCredit';
 import logo from '../assets/logo.png';
 import type { LoginProfile, SessionUser } from '../../shared/types';
 
@@ -220,6 +221,7 @@ export default function Login({ onLogin, notice, onBack }: { onLogin: (s: Sessio
         {onBack && (
           <Button variant="ghost" size="sm" style={{ marginTop: 10 }} onClick={onBack}><ArrowLeft size={14} /> Back to lock screen</Button>
         )}
+        <BrandCredit style={{ marginTop: 14 }} />
       </div>
     </div>
   );
