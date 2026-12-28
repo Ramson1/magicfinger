@@ -320,7 +320,7 @@ export default function SettingsPage() {
 
       <Card>
         <div className="card-head">
-          <div><div className="card-title"><Wifi size={17} /> Staff phones over Wi-Fi</div><div className="card-sub">Enter one of these addresses in the Magic Finger Staff app on the phone. The phone must be on the same Wi-Fi network. Staff profiles, shifts, clock in / out, kitchen tickets and stock sync both ways and are saved on the phone.</div></div>
+          <div><div className="card-title"><Wifi size={17} /> Staff phones over Wi-Fi</div><div className="card-sub">Enter one of these addresses in the Magic Finger Staff app on the phone. The phone must be on the same Wi-Fi network. Staff open the phone app, go to Settings → Restaurant Wi-Fi, and use “Connect to this address”. Staff profiles, shifts, clock in / out, kitchen tickets and stock sync both ways and are saved on the phone.</div></div>
           <Button size="sm" variant="ghost" onClick={() => void lanInfo.reload()}>Refresh</Button>
         </div>
         {lanInfo.data && lanInfo.data.port > 0 && lanInfo.data.addresses.length > 0 ? (

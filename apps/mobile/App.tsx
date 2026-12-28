@@ -453,7 +453,7 @@ function AppInner() {
               <Pressable style={[styles.primaryBtn, finding && { opacity: 0.6 }]} disabled={finding} onPress={() => void findDesktop()}>
                 {finding ? <ActivityIndicator color={t.onAccent} /> : <Text style={styles.primaryBtnText}>{lan.configured ? 'Find admin computer again' : 'Find admin computer'}</Text>}
               </Pressable>
-              <Text style={styles.wifiSub}>Or type the Wi-Fi address shown on the admin computer (for example 192.168.1.5:47812).</Text>
+              <Text style={styles.wifiSub}>Or type the Wi-Fi address shown on the admin computer (for example 192.168.1.5:47812). Find it in the admin app: Settings → Staff phones over Wi-Fi.</Text>
               <TextInput
                 style={[styles.input, styles.nameInput, { marginTop: 8 }]}
                 placeholder="Wi-Fi address"

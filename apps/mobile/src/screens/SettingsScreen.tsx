@@ -308,7 +308,7 @@ export default function SettingsScreen({
             <Text style={styles.smallBtnText}>{scanning ? 'Scanning…' : 'Scan again'}</Text>
           </Pressable>
         </View>
-        <Text style={styles.cardSub}>Or type the Wi-Fi address shown on the admin computer (for example 192.168.1.5:47812).</Text>
+        <Text style={styles.cardSub}>Or type the Wi-Fi address shown on the admin computer (for example 192.168.1.5:47812). Find it in the admin app: Settings → Staff phones over Wi-Fi.</Text>
         <TextInput
           style={styles.input}
           placeholder="Wi-Fi address"
