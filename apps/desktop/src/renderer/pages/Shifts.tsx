@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CalendarClock, Clock, Pencil, Plus, Trash2, UserCheck, Wifi, WifiOff, XCircle } from 'lucide-react';
-import { defaultShiftPresets } from '@magicfinger/core';
+import { can, defaultShiftPresets } from '@magicfinger/core';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { dateKey, fmtMinutes, fmtTime, todayKey, workedMinutes } from '../lib/format';
@@ -140,6 +140,7 @@ function StatusPill({ status }: { status: ShiftViewStatus }) {
 
 export default function Shifts() {
   const { session } = useApp();
+  const canAssign = can(session.role, 'shifts.assign');
   const toast = useToast();
   const [from, setFrom] = useState(todayKey(-6));
   const [to, setTo] = useState(todayKey());
@@ -151,7 +152,7 @@ export default function Shifts() {
   const [cancelTarget, setCancelTarget] = useState<StaffShiftWithMeta | null>(null);
   const { busy, run } = useAction();
   const boardRes = useLoad<ShiftBoard>(() => api.rpc('shifts.board', { from, to }), [from, to]);
-  const staffRes = useLoad(() => api.rpc('staff.list'), []);
+  const staffRes = useLoad(() => (canAssign ? api.rpc('staff.list') : Promise.resolve(null)), [canAssign]);
   const board = boardRes.data;
   const today = board?.today ?? todayKey();
   const presets = board?.presets ?? defaultShiftPresets();
@@ -331,12 +332,14 @@ export default function Shifts() {
   return (
     <div className="stack">
       <PageHeader
-        title="Staff Shifts & Attendance"
-        subtitle="Give each staff member one or more shift times, and pick the days or dates for each time. For example: Morning on Mon, Wed, Fri and Afternoon on Tue, Thu. See who is on duty and when staff clocked in and out."
-        actions={<>
+        title={canAssign ? 'Staff Shifts & Attendance' : 'My Shifts & Attendance'}
+        subtitle={canAssign
+          ? 'Give each staff member one or more shift times, and pick the days or dates for each time. For example: Morning on Mon, Wed, Fri and Afternoon on Tue, Thu. See who is on duty and when staff clocked in and out.'
+          : 'See your assigned shifts and your clock in and clock out records. The admin or a manager assigns shifts.'}
+        actions={canAssign ? <>
           <Button variant="edit" onClick={() => setPresetDraft(presets.map((p) => ({ ...p })))}><Clock size={15} /> Edit shift times</Button>
           <Button variant="success" onClick={openAssign} disabled={staff.length === 0}><Plus size={15} /> Assign shift</Button>
-        </>}
+        </> : undefined}
       />
 
       {board && (
@@ -384,11 +387,13 @@ export default function Shifts() {
       </div>
 
       <div className="card row wrap" style={{ gap: 8, alignItems: 'center' }}>
-        <SearchInput value={query} onChange={setQuery} placeholder="Search by staff, station, note, date…" />
-        <Select value={staffFilter} onChange={(e) => setStaffFilter(e.target.value)} style={{ width: 190 }} aria-label="Filter by staff">
-          <option value="all">All staff</option>
-          {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </Select>
+        <SearchInput value={query} onChange={setQuery} placeholder={canAssign ? 'Search by staff, station, note, date…' : 'Search by station, note, date…'} />
+        {canAssign && (
+          <Select value={staffFilter} onChange={(e) => setStaffFilter(e.target.value)} style={{ width: 190 }} aria-label="Filter by staff">
+            <option value="all">All staff</option>
+            {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </Select>
+        )}
         <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} style={{ width: 180 }} aria-label="Filter by shift status">
           <option value="all">All statuses</option>
           <option value="scheduled">Scheduled</option>
@@ -408,13 +413,13 @@ export default function Shifts() {
         <div className="card-head">
           <div>
             <div className="card-title"><CalendarClock size={17} /> Assigned shifts</div>
-            <div className="card-sub">Shifts given to staff by the administrator or a manager</div>
+                                        <div className="card-sub">{canAssign ? 'Shifts given to staff by the administrator or a manager' : 'Shifts given to you by the administrator or a manager'}</div>
           </div>
         </div>
         {boardRes.loading && !board ? (
           <div className="empty">Loading shifts…</div>
         ) : shiftRows.length === 0 ? (
-          <EmptyState title="No shifts assigned in this period" hint="Click Assign shift to give a staff member a work shift." />
+          <EmptyState title={canAssign ? 'No shifts assigned in this period' : 'No shifts assigned to you in this period'} hint={canAssign ? 'Click Assign shift to give a staff member a work shift.' : 'Ask your admin or manager to assign your shift.'} />
         ) : filteredShifts.length === 0 ? (
           <EmptyState title="No shifts match the filters" hint="Change the date range, staff, status or search text." />
         ) : (
@@ -439,7 +444,7 @@ export default function Shifts() {
                     <td><StatusPill status={status} /></td>
                     <td className="muted small">{s.assigned_by_name || '—'}</td>
                     <td>
-                      {s.status !== 'cancelled' && (
+                      {canAssign && s.status !== 'cancelled' && (
                         <div className="row-actions">
                           <Button size="sm" variant="edit" title="Edit shift" onClick={() => openEdit(s)}><Pencil size={14} /></Button>
                           <Button size="sm" variant="danger" title="Cancel shift" disabled={status === 'on_duty'} onClick={() => setCancelTarget(s)}><XCircle size={14} /></Button>

@@ -94,7 +94,7 @@ const STEPS: TourStep[] = [
       'Available networks: restaurant computers found on the Wi-Fi this phone is using now. Tap Connect to choose one.',
       'Sync status: online and Wi-Fi status, plus a Sync now button.',
       'Theme: Light, Dark or Auto. Sign out is at the bottom.',
-      'Administrator and developer accounts only also get a Tools tab with all desktop features, such as POS, menu, reports, staff and license.',
+      'Administrator, manager and developer accounts also get a Tools tab with desktop features, such as POS, menu, reports, staff and license.',
     ],
   },
   {

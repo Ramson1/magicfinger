@@ -83,7 +83,8 @@ export default function DesktopToolsScreen({ staff, lan }: { staff: { id: string
     { key: 'license', label: 'License', desc: 'License status, renewal code and online payment.' },
     { key: 'developer', label: 'Developer tools', desc: 'SQL console and override tools.', devOnly: true },
   ];
-  const canUse = staff.role === 'admin' || staff.role === 'dev';
+  // Admin and manager share the same rights. The developer also gets these tools.
+  const canUse = staff.role === 'admin' || staff.role === 'manager' || staff.role === 'dev';
   const shown = tools.filter((x) => !x.devOnly || staff.role === 'dev');
 
   if (!canUse) {

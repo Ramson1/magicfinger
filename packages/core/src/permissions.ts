@@ -55,10 +55,12 @@ const MATRIX: Record<Role, Permission[]> = {
   manager: OWNER_PERMS,
   cashier: [
     'pos.sell', 'pos.redeem', 'customers.view', 'customers.create',
-    'kot.view', 'shift.manage', 'shifts.clock', 'inventory.view', 'inventory.use', 'chat.use',
+    'kot.view', 'shift.manage', 'shifts.clock', 'shifts.view', 'inventory.view', 'inventory.use', 'chat.use',
   ],
-  waiter: ['customers.view', 'kot.view', 'shifts.clock', 'inventory.view', 'inventory.use', 'chat.use'],
-  kitchen: ['kot.view', 'kot.manage', 'shifts.clock', 'inventory.view', 'inventory.use', 'chat.use'],
+  // Every role sees its own shifts and attendance on the Staff Shifts screen.
+  // Assigning and editing shifts still needs shifts.assign (admin, manager, developer).
+  waiter: ['customers.view', 'kot.view', 'shifts.clock', 'shifts.view', 'inventory.view', 'inventory.use', 'chat.use'],
+  kitchen: ['kot.view', 'kot.manage', 'shifts.clock', 'shifts.view', 'inventory.view', 'inventory.use', 'chat.use'],
 };
 
 export function can(role: Role, permission: Permission): boolean {

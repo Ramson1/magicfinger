@@ -1380,7 +1380,14 @@ export class RpcServer {
       const onDuty = this.rows<ClockRecordWithMeta>(
         `${clockSelect} WHERE c.deleted_at IS NULL AND c.clock_out_at IS NULL ORDER BY c.clock_in_at`,
       );
-      return { shifts, records, onDuty, today, presets: this.shiftPresets(), adminNetwork: this.adminNetwork() };
+      // Staff without the shift assign right see only their own shifts and clock records.
+      const session = this.session!;
+      const seeAll = can(session.role, 'shifts.assign');
+      const mine = <T extends { user_id: string }>(row: T) => seeAll || row.user_id === session.id;
+      return {
+        shifts: shifts.filter(mine), records: records.filter(mine), onDuty: onDuty.filter(mine),
+        today, presets: this.shiftPresets(), adminNetwork: this.adminNetwork(),
+      };
     },
 
     'shifts.save': (p: { id?: string; userId: string; date: string; startTime: string; endTime: string; position?: string; note?: string }): StaffShiftRow => {

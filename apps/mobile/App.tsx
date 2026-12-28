@@ -22,7 +22,8 @@ import UpdateModal from './src/screens/UpdateModal';
 
 type Tab = 'kitchen' | 'tables' | 'inventory' | 'shifts' | 'tools' | 'settings';
 const TAB_TITLE: Record<Tab, string> = { kitchen: 'Kitchen Tickets', tables: 'Tables', inventory: 'Inventory', shifts: 'My Shift', tools: 'Desktop Tools', settings: 'Settings' };
-const TOOLS_ROLES = ['admin', 'dev'];
+// Admin and manager share the same rights. The developer also gets these tools.
+const TOOLS_ROLES = ['admin', 'manager', 'dev'];
 type IconName = ComponentProps<typeof Ionicons>['name'];
 const TABS: Array<{ key: Tab; icon: IconName; label: string }> = [
   { key: 'tools', icon: 'construct-outline', label: 'Desktop Tools' },

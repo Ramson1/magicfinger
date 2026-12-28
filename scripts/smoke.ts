@@ -280,7 +280,9 @@ async function main(): Promise<void> {
     rpc.session = null;
     await rpc.call('auth.login', { userId: cashierId, pin: '1234' });
     await expectError('cashier cannot assign a shift', () => rpc.call('shifts.save', { userId: cashierId, date: todayStr, startTime: '09:00', endTime: '17:00' }), 'role');
-    await expectError('cashier cannot open the staff shift board', () => rpc.call('shifts.board', { from: todayStr, to: todayStr }), 'role');
+    const cashierBoard = await rpc.call('shifts.board', { from: dayKey(-6), to: dayKey(7) });
+    check('cashier opens the shift board and sees only own shifts and records',
+      cashierBoard.shifts.every((s) => s.user_id === cashierId) && cashierBoard.records.every((r) => r.user_id === cashierId));
     const cashierNoNet = await rpc.call('dashboard.summary', undefined);
     check('staff dashboard says the admin dashboard is not on this network', cashierNoNet.kind === 'cashier' && cashierNoNet.myAttendance.onAdminNetwork === false && cashierNoNet.myAttendance.adminDeviceName === null);
     await expectError('staff cannot clock in without the admin dashboard on the same network', () => rpc.call('attendance.clockIn', {}), 'same wi-fi network');

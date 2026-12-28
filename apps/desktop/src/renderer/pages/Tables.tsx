@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Armchair, ArrowRightLeft, Pencil, Plus, Trash2, Users } from 'lucide-react';
+import { can } from '@magicfinger/core';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { Button, ConfirmDialog, EmptyState, Field, Input, Modal, PageHeader, Pill, SearchInput, Select, useAction, useLoad, useToast } from '../components/ui';
@@ -9,9 +10,12 @@ const STATUS_LABEL: Record<TableRow['status'], string> = { available: 'Available
 
 export default function Tables() {
   const { session } = useApp();
+  const canManage = can(session.role, 'tables.manage');
+  const canSell = can(session.role, 'pos.sell');
   const toast = useToast();
   const { data, reload } = useLoad(() => api.rpc('tables.list'), []);
-  const heldRes = useLoad(() => api.rpc('held.list'), []);
+  // Held orders need the sales right. Other roles see the table status only.
+  const heldRes = useLoad<HeldOrderRow[]>(() => (canSell ? api.rpc('held.list') : Promise.resolve([])), [canSell]);
   const [edit, setEdit] = useState<{ id?: string; name: string; seats: number; status: TableRow['status'] } | null>(null);
   const [transferFrom, setTransferFrom] = useState<TableRow | null>(null);
   const [transferTo, setTransferTo] = useState('');
@@ -55,8 +59,12 @@ export default function Tables() {
       <PageHeader
         title="Tables"
         subtitle={`${tables.filter((t) => t.status === 'available').length} available · ${tables.filter((t) => t.status === 'occupied').length} occupied · ${tables.filter((t) => t.status === 'reserved').length} reserved`}
-        actions={<Button variant="success" onClick={() => setEdit({ name: `Table ${allTables.length + 1}`, seats: 4, status: 'available' })}><Plus size={15} /> Add table</Button>}
+        actions={canManage ? <Button variant="success" onClick={() => setEdit({ name: `Table ${allTables.length + 1}`, seats: 4, status: 'available' })}><Plus size={15} /> Add table</Button> : undefined}
       />
+
+      {!canManage && (
+        <div className="banner info"><Armchair size={15} /> The tables are read-only for your role. Only the administrator or a manager can add, edit, move or free tables.</div>
+      )}
 
       <div className="card row wrap" style={{ gap: 8, alignItems: 'center' }}>
         <SearchInput value={query} onChange={setQuery} placeholder="Search tables by name…" />
@@ -83,14 +91,16 @@ export default function Tables() {
                 </div>
                 <div className="t-seats row" style={{ gap: 5 }}><Users size={13} /> {t.seats} seats</div>
                 {holds.length > 0 && <div className="small muted">{holds.length} held order{holds.length > 1 ? 's' : ''}: {holds[0].label}</div>}
-                <div className="t-state row wrap" style={{ gap: 5 }}>
-                  {t.status === 'occupied' && <Button size="sm" onClick={() => { setTransferFrom(t); setTransferTo(''); }}><ArrowRightLeft size={13} /> Transfer</Button>}
-                  {t.status === 'occupied' && <Button size="sm" variant="ghost" onClick={() => void changeStatus(t, 'available')}>Free</Button>}
-                  {t.status === 'available' && <Button size="sm" variant="ghost" onClick={() => void changeStatus(t, 'reserved')}>Reserve</Button>}
-                  {t.status === 'reserved' && <Button size="sm" variant="ghost" onClick={() => void changeStatus(t, 'available')}>Unreserve</Button>}
-                  <Button size="sm" variant="edit" title="Edit table" onClick={() => setEdit({ id: t.id, name: t.name, seats: t.seats, status: t.status })}><Pencil size={13} /></Button>
-                  <Button size="sm" variant="danger" title="Delete table" onClick={() => setRemoveId(t.id)}><Trash2 size={13} /></Button>
-                </div>
+                {canManage && (
+                  <div className="t-state row wrap" style={{ gap: 5 }}>
+                    {t.status === 'occupied' && <Button size="sm" onClick={() => { setTransferFrom(t); setTransferTo(''); }}><ArrowRightLeft size={13} /> Transfer</Button>}
+                    {t.status === 'occupied' && <Button size="sm" variant="ghost" onClick={() => void changeStatus(t, 'available')}>Free</Button>}
+                    {t.status === 'available' && <Button size="sm" variant="ghost" onClick={() => void changeStatus(t, 'reserved')}>Reserve</Button>}
+                    {t.status === 'reserved' && <Button size="sm" variant="ghost" onClick={() => void changeStatus(t, 'available')}>Unreserve</Button>}
+                    <Button size="sm" variant="edit" title="Edit table" onClick={() => setEdit({ id: t.id, name: t.name, seats: t.seats, status: t.status })}><Pencil size={13} /></Button>
+                    <Button size="sm" variant="danger" title="Delete table" onClick={() => setRemoveId(t.id)}><Trash2 size={13} /></Button>
+                  </div>
+                )}
               </div>
             );
           })}

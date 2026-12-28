@@ -44,25 +44,28 @@ const NAV: NavGroup[] = [
       { key: 'sales', label: 'Sales & Receipts', icon: Receipt, perm: 'pos.sell' },
       { key: 'kitchen', label: 'Kitchen', icon: ChefHat, perm: 'kot.view' },
       { key: 'chat', label: 'Team Chat', icon: MessageCircle, perm: 'chat.use' },
-      { key: 'tables', label: 'Tables', icon: Armchair, perm: 'tables.manage' },
+      // Tables and Menu open for all roles. Staff without the manage right see them read-only.
+      { key: 'tables', label: 'Tables', icon: Armchair },
       { key: 'customers', label: 'Customers', icon: Users, perm: 'customers.view' },
     ],
   },
   {
     section: 'Manage',
     items: [
-      { key: 'menu', label: 'Menu & Products', icon: Utensils, perm: 'menu.view' },
+      { key: 'menu', label: 'Menu & Products', icon: Utensils },
       { key: 'inventory', label: 'Inventory', icon: Boxes, perm: 'inventory.view' },
       { key: 'expenses', label: 'Expenses', icon: Wallet, perm: 'expenses.manage' },
       { key: 'reports', label: 'Reports', icon: TrendingUp, perm: 'reports.view' },
-      { key: 'shifts', label: 'Staff Shifts', icon: CalendarClock, perm: 'shifts.view' },
+      // Every role sees this screen. Staff without shifts.assign see only their own shifts.
+      { key: 'shifts', label: 'Staff Shifts', icon: CalendarClock },
     ],
   },
   {
     section: 'System',
     items: [
       { key: 'staff', label: 'Staff & Devices', icon: ShieldCheck, perm: 'devices.view' },
-      { key: 'settings', label: 'Settings', icon: Settings, perm: 'settings.manage' },
+      // Every role sees Settings: theme and own PIN for all, full settings for owners.
+      { key: 'settings', label: 'Settings', icon: Settings },
       { key: 'license', label: 'License', icon: KeyRound, perm: 'license.manage' },
     ],
   },

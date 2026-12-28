@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { DatabaseBackup, Download, History, KeyRound, Landmark, Monitor, Moon, RotateCcw, Save, Store, Percent, Sun, Upload, Wifi } from 'lucide-react';
-import type { Settings, ThemeMode } from '@magicfinger/core';
+import { can, type Settings, type ThemeMode } from '@magicfinger/core';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { fmtDateTime, timeAgo } from '../lib/format';
@@ -17,17 +17,20 @@ const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; hint: string; Icon
 
 export default function SettingsPage() {
   const { settings, refreshSettings, session } = useApp();
+  const canManage = can(session.role, 'settings.manage');
+  const canBackup = can(session.role, 'backup.manage');
   const toast = useToast();
-  const [tab, setTab] = useState<Tab>('restaurant');
+  // Staff without the settings right start on Appearance and see only Appearance and Security.
+  const [tab, setTab] = useState<Tab>(() => (can(session.role, 'settings.manage') ? 'restaurant' : 'appearance'));
   const [form, setForm] = useState<Settings>(settings);
   const [pinForm, setPinForm] = useState({ current: '', next: '', confirm: '' });
   const [managerPin, setManagerPin] = useState('');
   const [restorePath, setRestorePath] = useState<string | null>(null);
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const { busy, run } = useAction();
-  const backups = useLoad<BackupInfo[]>(() => api.rpc('backup.list'), []);
+  const backups = useLoad<BackupInfo[]>(() => (canBackup ? api.rpc('backup.list') : Promise.resolve([])), [canBackup]);
   const lanInfo = useLoad<LanMobileInfo>(() => api.rpc('lan.info'), []);
-  const auditRes = useLoad<AuditRow[]>(() => api.rpc('audit.list', { limit: 100 }), []);
+  const auditRes = useLoad<AuditRow[]>(() => (canManage ? api.rpc('audit.list', { limit: 100 }) : Promise.resolve([])), [canManage]);
   const [auditQuery, setAuditQuery] = useState('');
   const [auditAction, setAuditAction] = useState('all');
   const auditRows = auditRes.data ?? [];
@@ -84,24 +87,26 @@ export default function SettingsPage() {
 
   return (
     <div className="stack">
-      <PageHeader title="Settings" subtitle="Restaurant profile, bank details, VAT, cashback rules, backups and security." />
+      <PageHeader
+        title="Settings"
+        subtitle={canManage ? 'Restaurant profile, bank details, VAT, cashback rules, backups and security.' : 'Theme, security and your PIN.'}
+      />
 
       <div className="row wrap">
         <Segmented<Tab>
           value={tab}
           onChange={setTab}
           options={[
-            { value: 'restaurant', label: 'Restaurant' },
-            { value: 'bank', label: 'Bank Details' },
-            { value: 'appearance', label: 'Appearance' },
-            { value: 'cashback', label: 'Tax & Cashback' },
-            { value: 'backup', label: 'Backup & Database' },
-            { value: 'security', label: 'Security & Audit' },
+            ...(canManage ? [{ value: 'restaurant' as Tab, label: 'Restaurant' }, { value: 'bank' as Tab, label: 'Bank Details' }] : []),
+            { value: 'appearance' as Tab, label: 'Appearance' },
+            ...(canManage ? [{ value: 'cashback' as Tab, label: 'Tax & Cashback' }] : []),
+            ...(canBackup ? [{ value: 'backup' as Tab, label: 'Backup & Database' }] : []),
+            { value: 'security' as Tab, label: canManage ? 'Security & Audit' : 'Security' },
           ]}
         />
       </div>
 
-      {tab === 'restaurant' && (
+      {tab === 'restaurant' && canManage && (
         <Card>
           <div className="card-head">
             <div><div className="card-title"><Store size={17} /> Restaurant profile</div><div className="card-sub">Shown on receipts and printed reports. Logo: apps/desktop/src/renderer/assets/logo.png</div></div>
@@ -128,7 +133,7 @@ export default function SettingsPage() {
         </Card>
       )}
 
-      {tab === 'bank' && (
+      {tab === 'bank' && canManage && (
         <Card>
           <div className="card-head">
             <div><div className="card-title"><Landmark size={17} /> Restaurant bank details</div><div className="card-sub">Shown to staff as the payment option when a customer pays by bank transfer.</div></div>
@@ -175,7 +180,7 @@ export default function SettingsPage() {
         </Card>
       )}
 
-      {tab === 'cashback' && (
+      {tab === 'cashback' && canManage && (
         <div className="grid-2">
           <Card>
             <div className="card-head"><div><div className="card-title"><Percent size={17} /> Tax & VAT</div><div className="card-sub">Applied to every sale in the Point of Sale</div></div></div>
@@ -206,7 +211,7 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {tab === 'backup' && (
+      {tab === 'backup' && canBackup && (
         <div className="stack">
           <Card>
             <div className="card-head">
@@ -271,7 +276,7 @@ export default function SettingsPage() {
               <div className="row"><span className="spacer" /><Button variant="edit" loading={busy} onClick={() => void changePin()}><Save size={15} /> Change PIN</Button></div>
             </div>
           </Card>
-          <Card>
+          {canManage && <Card>
             <div className="card-head"><div><div className="card-title"><KeyRound size={17} /> Manager PIN for void and refund</div><div className="card-sub">Used to void or refund a sale. Leave empty to allow any admin or manager staff PIN.</div></div></div>
             <div className="form-stack">
               <Field label="New manager PIN (4 to 6 digits)"><PasswordInput inputMode="numeric" maxLength={6} value={managerPin} onChange={(e) => setManagerPin(e.target.value.replace(/\D/g, ''))} placeholder="••••" /></Field>
@@ -281,8 +286,8 @@ export default function SettingsPage() {
                 if (res) { setManagerPin(''); toast('Manager PIN updated.', 'ok'); }
               }}><Save size={15} /> Save manager PIN</Button></div>
             </div>
-          </Card>
-          <Card>
+          </Card>}
+          {canManage && <Card>
             <div className="card-head"><div><div className="card-title"><History size={17} /> Audit trail</div><div className="card-sub">Sensitive actions: voids, refunds, staff, license, backups, settings</div></div><Button size="sm" variant="ghost" onClick={() => void auditRes.reload()}>Refresh</Button></div>
             <div className="row wrap" style={{ gap: 8, marginBottom: 10 }}>
               <SearchInput value={auditQuery} onChange={setAuditQuery} placeholder="Search audit by staff, action or detail…" />
@@ -308,7 +313,7 @@ export default function SettingsPage() {
                 </table>
               </div>
             )}
-          </Card>
+          </Card>}
         </div>
       )}
 
