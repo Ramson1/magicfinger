@@ -19,13 +19,17 @@ function loadEnvFile(path: string): void {
   } catch { /* ignore unreadable env file */ }
 }
 
-// .env lives in apps/desktop in development, next to the app or its resources when packaged.
+// .env lives in apps/desktop in development. The packaged app reads app.env from its
+// resources folder (build.mjs copies .env there). A .env next to the app also works.
 for (const p of [
   join(process.cwd(), '.env'),
   join(app.getAppPath(), '.env'),
   join(__dirname, '..', '..', '.env'),
   join(dirname(app.getPath('exe')), '.env'),
+  join(dirname(app.getPath('exe')), 'app.env'),
+  join(process.resourcesPath ?? '', 'app.env'),
   join(process.resourcesPath ?? '', '.env'),
+  join(app.getAppPath(), 'resources', 'app.env'),
 ]) loadEnvFile(p);
 import { getSettings, openDb, seedDb } from './db';
 import { LicenseManager } from './license';

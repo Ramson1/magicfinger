@@ -16,3 +16,6 @@ keys/*.pem
 !.env.example
 
 supabase/.temp/
+
+# Packaged desktop env copy (created from apps/desktop/.env at build time)
+apps/desktop/resources/app.env
