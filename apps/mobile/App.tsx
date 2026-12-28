@@ -10,7 +10,7 @@ import { cloudEnabled } from './src/lib/supabase';
 import { getLicenseExpiry, loadProfiles, type StaffProfile } from './src/lib/data';
 import { getState, setState } from './src/lib/local-db';
 import { startSync, type MobileSyncStatus } from './src/lib/sync';
-import { autoConnectDesktop, getLanHost, getLanStatus, loginViaLan, loginViaLanDev, startLanSync, type LanStatus } from './src/lib/lan';
+import { autoConnectDesktop, configureDesktop, getLanHost, getLanStatus, loginViaLan, loginViaLanDev, startLanSync, type LanStatus } from './src/lib/lan';
 import KitchenScreen from './src/screens/KitchenScreen';
 import TablesScreen from './src/screens/TablesScreen';
 import InventoryScreen from './src/screens/InventoryScreen';
@@ -90,6 +90,8 @@ function AppInner() {
   const [sync, setSync] = useState<MobileSyncStatus>(EMPTY_SYNC);
   const [lan, setLan] = useState<LanStatus>(EMPTY_LAN);
   const [finding, setFinding] = useState(false);
+  const [manualHost, setManualHost] = useState('');
+  const [manualBusy, setManualBusy] = useState(false);
   const [licenseExpired, setLicenseExpired] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
 
@@ -197,6 +199,24 @@ function AppInner() {
       if (next.error) setError(next.error);
     } finally {
       setFinding(false);
+    }
+  };
+
+  const connectManual = async () => {
+    setError(null);
+    if (!manualHost.trim()) {
+      setError('Enter the Wi-Fi address shown on the admin computer.');
+      return;
+    }
+    setManualBusy(true);
+    try {
+      const next = await configureDesktop(manualHost);
+      if (next.error) setError(next.error);
+      else setManualHost(next.host);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not connect to that address.');
+    } finally {
+      setManualBusy(false);
     }
   };
 
@@ -432,6 +452,20 @@ function AppInner() {
               <Text style={styles.wifiSub}>The app finds the admin computer on the Wi-Fi this phone is using now. You do not need to type an address.</Text>
               <Pressable style={[styles.primaryBtn, finding && { opacity: 0.6 }]} disabled={finding} onPress={() => void findDesktop()}>
                 {finding ? <ActivityIndicator color={t.onAccent} /> : <Text style={styles.primaryBtnText}>{lan.configured ? 'Find admin computer again' : 'Find admin computer'}</Text>}
+              </Pressable>
+              <Text style={styles.wifiSub}>Or type the Wi-Fi address shown on the admin computer (for example 192.168.1.5:47812).</Text>
+              <TextInput
+                style={[styles.input, styles.nameInput, { marginTop: 8 }]}
+                placeholder="Wi-Fi address"
+                placeholderTextColor={t.ink3}
+                autoCapitalize="none"
+                autoCorrect={false}
+                value={manualHost}
+                onChangeText={setManualHost}
+                onSubmitEditing={() => void connectManual()}
+              />
+              <Pressable style={[styles.primaryBtn, manualBusy && { opacity: 0.6 }]} disabled={manualBusy} onPress={() => void connectManual()}>
+                {manualBusy ? <ActivityIndicator color={t.onAccent} /> : <Text style={styles.primaryBtnText}>Connect to this address</Text>}
               </Pressable>
               <Text style={[styles.wifiState, lan.online ? { color: t.mint } : { color: t.ink3 }]}>
                 {lan.online

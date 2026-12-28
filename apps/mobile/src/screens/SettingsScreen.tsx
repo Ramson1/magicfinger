@@ -5,7 +5,7 @@ import {
 import { useTheme, type AppTheme, type ThemeMode } from '../theme';
 import { loadAttendanceHistory, type AttendanceHistoryRow } from '../lib/data';
 import {
-  callDesktop, connectToDesktop, discoverDesktops, getDeviceIp, getLanHost, syncLanNow,
+  callDesktop, configureDesktop, connectToDesktop, discoverDesktops, getDeviceIp, getLanHost, syncLanNow,
   type DiscoveredDesktop, type LanStatus,
 } from '../lib/lan';
 import { syncNow, type MobileSyncStatus } from '../lib/sync';
@@ -59,6 +59,8 @@ export default function SettingsScreen({
   const [connecting, setConnecting] = useState('');
   const [deviceIp, setDeviceIp] = useState('');
   const [savedHost, setSavedHost] = useState('');
+  const [manualHost, setManualHost] = useState('');
+  const [manualBusy, setManualBusy] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [syncingNow, setSyncingNow] = useState(false);
@@ -109,6 +111,21 @@ export default function SettingsScreen({
       else setNotice({ tone: 'ok', text: `Connected to ${next.desktopName ?? 'admin computer'}.` });
     } finally {
       setConnecting('');
+    }
+  };
+
+  const connectManual = async () => {
+    setManualBusy(true);
+    setNotice(null);
+    try {
+      const next = await configureDesktop(manualHost);
+      setSavedHost(next.host);
+      if (next.error) setNotice({ tone: 'error', text: next.error });
+      else setNotice({ tone: 'ok', text: `Connected to ${next.desktopName ?? 'admin computer'}.` });
+    } catch (e) {
+      setNotice({ tone: 'error', text: e instanceof Error ? e.message : 'Could not connect to that address.' });
+    } finally {
+      setManualBusy(false);
     }
   };
 
@@ -291,6 +308,20 @@ export default function SettingsScreen({
             <Text style={styles.smallBtnText}>{scanning ? 'Scanning…' : 'Scan again'}</Text>
           </Pressable>
         </View>
+        <Text style={styles.cardSub}>Or type the Wi-Fi address shown on the admin computer (for example 192.168.1.5:47812).</Text>
+        <TextInput
+          style={styles.input}
+          placeholder="Wi-Fi address"
+          placeholderTextColor={t.ink3}
+          autoCapitalize="none"
+          autoCorrect={false}
+          value={manualHost}
+          onChangeText={setManualHost}
+          onSubmitEditing={() => void connectManual()}
+        />
+        <Pressable style={[styles.secondaryBtn, manualBusy && { opacity: 0.6 }]} disabled={manualBusy} onPress={() => void connectManual()}>
+          {manualBusy ? <ActivityIndicator color={t.accent} /> : <Text style={styles.secondaryBtnText}>Connect to this address</Text>}
+        </Pressable>
         {!deviceIp && !scanning && (
           <Text style={styles.muted}>This phone is not on a Wi-Fi network. Connect to the restaurant Wi-Fi first.</Text>
         )}
