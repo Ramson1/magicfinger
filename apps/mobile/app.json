@@ -7,8 +7,27 @@
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#f4eee6",
     "icon": "./assets/icon.png",
-    "splash": { "image": "./assets/logo.png", "backgroundColor": "#fdf8f1", "resizeMode": "contain" },
-    "ios": { "supportsTablet": true, "bundleIdentifier": "com.magicfinger.staff", "icon": "./assets/icon.png" },
-    "android": { "package": "com.magicfinger.staff", "adaptiveIcon": { "foregroundImage": "./assets/icon.png", "backgroundColor": "#ffffff" } }
+    "splash": {
+      "image": "./assets/logo.png",
+      "backgroundColor": "#fdf8f1",
+      "resizeMode": "contain"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.magicfinger.staff",
+      "icon": "./assets/icon.png"
+    },
+    "android": {
+      "package": "com.magicfinger.staff",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/icon.png",
+        "backgroundColor": "#ffffff"
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "9ab964da-c2a3-4e75-ac61-a18291def935"
+      }
+    }
   }
 }
