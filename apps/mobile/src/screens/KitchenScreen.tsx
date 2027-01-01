@@ -85,7 +85,7 @@ export default function KitchenScreen() {
             ))}
             {NEXT[ticket.status] && (
               <Pressable style={[styles.action, ticket.status === 'ready' && { backgroundColor: t.mint }]} onPress={() => void advance(ticket)}>
-                <Text style={[styles.actionText, ticket.status === 'ready' && { color: t.onAccent }]}>{NEXT[ticket.status]!.label}</Text>
+                <Text style={[styles.actionText, ticket.status === 'ready' && { color: '#fff' }]}>{NEXT[ticket.status]!.label}</Text>
               </Pressable>
             )}
           </View>
@@ -103,7 +103,7 @@ function makeStyles(theme: AppTheme) {
     source: { fontSize: 11.5, color: theme.ink3, marginBottom: 2 },
     empty: { alignItems: 'center', paddingVertical: 40, gap: 4 },
     emptyTitle: { fontWeight: '800', color: theme.ink2, fontSize: 15 },
-    card: { backgroundColor: theme.glassStrong, borderRadius: theme.radius, padding: 16, borderWidth: 1, borderColor: theme.border, shadowColor: theme.shadow, shadowOpacity: 0.14, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 4 },
+    card: { backgroundColor: theme.glassStrong, borderRadius: theme.radius, padding: 16, borderWidth: 1, borderColor: theme.border, shadowColor: theme.pepper, shadowOpacity: 0.12, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 4 },
     cardReady: { borderColor: 'rgba(43,191,164,0.45)' },
     row: { flexDirection: 'row', alignItems: 'flex-start', marginBottom: 6 },
     table: { fontSize: 16, fontWeight: '800', color: theme.ink },

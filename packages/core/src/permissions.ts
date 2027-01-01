@@ -44,10 +44,10 @@ const ALL: Permission[] = [
 
 /**
  * The administrator and the manager are the same person. Both roles get the same rights:
- * staff, devices, license, settings, tables, menu, inventory, customers, reports and backup.
- * Sync is a developer tool, so only the developer role has sync.manage.
+ * staff, devices, license, settings, tables, menu, inventory, customers, reports, backup and sync.
+ * The developer role also gets sync.manage.
  */
-const OWNER_PERMS: Permission[] = ALL.filter((p) => p !== 'sync.manage');
+const OWNER_PERMS: Permission[] = ALL;
 
 const MATRIX: Record<Role, Permission[]> = {
   dev: ALL,

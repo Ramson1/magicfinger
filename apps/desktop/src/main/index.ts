@@ -63,7 +63,7 @@ function createWindow(): void {
     show: false,
     title: 'Magic Finger Restaurant',
     ...(iconPath ? { icon: iconPath } : {}),
-    backgroundColor: '#f3ede4',
+    backgroundColor: '#fbe4de',
     titleBarStyle: 'hidden',
     ...(process.platform !== 'darwin'
       ? { titleBarOverlay: { color: '#00000000', symbolColor: '#4a3a2f', height: 44 } }

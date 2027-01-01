@@ -20,6 +20,44 @@ import { audit, getSettings, getSyncState, outbox, setSyncState, type Db } from 
 import { bumpAfter, isoOf, maxIso, mergeRow, sameRow, timeMs, type SyncRow } from './merge';
 import type { LicenseManager } from './license';
 
+/**
+ * Columns that are unique in local SQLite. Two devices seed the same defaults (admin, cashier,
+ * kitchen; MFC-0001, MFC-0002) with different ids, and two tills can make the same receipt
+ * number on the same day. So a cloud copy can clash with a local row.
+ */
+const UNIQUE_COLUMN: Partial<Record<SyncedTable, string>> = {
+  users: 'username',
+  customers: 'code',
+  sales: 'receipt_no',
+};
+const UNIQUE_FALLBACK: Record<string, string> = { username: 'staff', code: 'MFC', receipt_no: 'MF' };
+
+export function uniqueLocalValue(db: Db, table: SyncedTable, column: string, value: unknown, id: string): string {
+  const taken = (v: string): boolean => Boolean(db
+    .prepare(`SELECT id FROM ${table} WHERE lower(${column}) = lower(?) AND id != ? LIMIT 1`)
+    .get(v, id));
+  const base = String(value ?? '').trim() || `${UNIQUE_FALLBACK[column] ?? 'id'}-${id.slice(0, 6)}`;
+  if (!taken(base)) return base;
+  const suffix = id.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toLowerCase() || 'dup';
+  for (let n = 1; n <= 50; n++) {
+    const candidate = n === 1 ? `${base}-${suffix}` : `${base}-${suffix}${n}`;
+    if (!taken(candidate)) return candidate;
+  }
+  return `${base}-${Date.now().toString(36)}`;
+}
+
+export function uniqueLocalUsername(db: Db, username: unknown, id: string): string {
+  return uniqueLocalValue(db, 'users', 'username', username, id);
+}
+
+/** Rename the unique column of a row when another local row already holds that value. */
+export function uniqueLocalRow(db: Db, table: SyncedTable, row: SyncRow): SyncRow {
+  const column = UNIQUE_COLUMN[table];
+  if (!column || !(column in row)) return row;
+  const fixed = uniqueLocalValue(db, table, column, row[column], String(row.id));
+  return fixed === row[column] ? row : { ...row, [column]: fixed };
+}
+
 export interface SyncHooks {
   onLicenseRow?: (row: Record<string, unknown>) => void;
   emit: (name: string, payload: unknown) => void;
@@ -165,7 +203,8 @@ export class SyncWorker {
   }
 
   /** Write a merged row over the local row. Keeps local stock qty (ledger value). */
-  private writeLocalRow(table: SyncedTable, local: SyncRow, merged: SyncRow): void {
+  private writeLocalRow(table: SyncedTable, local: SyncRow, mergedIn: SyncRow): void {
+    const merged: SyncRow = uniqueLocalRow(this.db, table, { ...mergedIn, id: local.id });
     const cols = Object.keys(local).filter(
       (c) => c !== 'id' && c !== 'tenant_id' && c in merged && !(table === 'inventory_items' && c === 'qty'),
     );
@@ -243,6 +282,7 @@ export class SyncWorker {
           merged.updated_at = bumpAfter(maxIso(local.updated_at, remote.updated_at), hwm);
         }
 
+        merged = uniqueLocalRow(this.db, table, { ...merged, id: item.rowId });
         const payload = this.toCloudRow(table, merged, tenant);
         // Quantity of an existing stock item is the movement ledger total, never an item overwrite.
         if (table === 'inventory_items' && remote) delete payload.qty;
@@ -327,7 +367,9 @@ export class SyncWorker {
 
   /** Apply one remote row. Returns true when the local copy changed or was queued for push. */
   private applyRemote(table: SyncedTable, remoteIn: Record<string, unknown>, tenant: string): boolean {
-    const remote = remoteIn;
+    // A cloud row can carry the same unique value as a different local row (two seeded devices,
+    // two tills with the same receipt number). Rename the incoming copy so the local rule holds.
+    const remote = uniqueLocalRow(this.db, table, { ...remoteIn, id: String(remoteIn.id) });
     const local = this.db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(remote.id as string) as SyncRow | undefined;
 
     const remoteCols = Object.keys(remote).filter((c) => c !== 'tenant_id');
@@ -349,7 +391,7 @@ export class SyncWorker {
 
     const merged = mergeRow(table, localRow, remoteRow);
     if (table === 'inventory_items') merged.qty = localRow.qty;
-    const mergedRow: SyncRow = { ...merged, id: remote.id };
+    const mergedRow: SyncRow = uniqueLocalRow(this.db, table, { ...merged, id: String(remote.id) });
 
     // Local copy holds changes the cloud copy lacks: keep them and queue them for push.
     if (!sameRow(table, mergedRow, remoteRow)) {

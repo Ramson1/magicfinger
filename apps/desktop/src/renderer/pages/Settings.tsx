@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react';
-import { DatabaseBackup, Download, History, KeyRound, Landmark, Monitor, Moon, RotateCcw, Save, Store, Percent, Sun, Upload, Wifi } from 'lucide-react';
+import { Cloud, DatabaseBackup, Download, History, KeyRound, Landmark, Monitor, Moon, RotateCcw, Save, Store, Percent, Sun, Upload, Wifi } from 'lucide-react';
 import { can, type Settings, type ThemeMode } from '@magicfinger/core';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { fmtDateTime, timeAgo } from '../lib/format';
 import { Button, Card, ConfirmDialog, EmptyState, Field, Input, PageHeader, PasswordInput, Pill, SearchInput, Segmented, Select, Textarea, Toggle, useAction, useLoad, useToast } from '../components/ui';
 import BrandCredit from '../components/BrandCredit';
-import type { AuditRow, BackupInfo, Bootstrap, LanMobileInfo } from '../../shared/types';
+import type { AuditRow, BackupInfo, Bootstrap, LanMobileInfo, SyncStatus } from '../../shared/types';
 
 type Tab = 'restaurant' | 'bank' | 'appearance' | 'cashback' | 'backup' | 'security';
 
 const THEME_OPTIONS: Array<{ value: ThemeMode; label: string; hint: string; Icon: typeof Sun }> = [
-  { value: 'light', label: 'Light', hint: 'Warm cream glass. The classic look.', Icon: Sun },
-  { value: 'dark', label: 'Dark', hint: 'Deep charcoal glass with orange accents.', Icon: Moon },
+  { value: 'light', label: 'Light', hint: 'Warm cream glass with pepper red and yellow.', Icon: Sun },
+  { value: 'dark', label: 'Dark', hint: 'Deep charcoal glass with pepper red and yellow accents.', Icon: Moon },
   { value: 'auto', label: 'Auto', hint: 'Follows your Windows / macOS theme.', Icon: Monitor },
 ];
 
@@ -20,6 +20,7 @@ export default function SettingsPage() {
   const { settings, refreshSettings, session } = useApp();
   const canManage = can(session.role, 'settings.manage');
   const canBackup = can(session.role, 'backup.manage');
+  const canSync = can(session.role, 'sync.manage');
   const toast = useToast();
   // Staff without the settings right start on Appearance and see only Appearance and Security.
   const [tab, setTab] = useState<Tab>(() => (can(session.role, 'settings.manage') ? 'restaurant' : 'appearance'));
@@ -31,6 +32,8 @@ export default function SettingsPage() {
   const { busy, run } = useAction();
   const backups = useLoad<BackupInfo[]>(() => (canBackup ? api.rpc('backup.list') : Promise.resolve([])), [canBackup]);
   const lanInfo = useLoad<LanMobileInfo>(() => api.rpc('lan.info'), []);
+  const syncRes = useLoad<SyncStatus | null>(() => (canSync ? api.rpc('sync.status') : Promise.resolve(null)), [canSync]);
+  const sync = canSync ? syncRes.data : null;
   const auditRes = useLoad<AuditRow[]>(() => (canManage ? api.rpc('audit.list', { limit: 100 }) : Promise.resolve([])), [canManage]);
   const [auditQuery, setAuditQuery] = useState('');
   const [auditAction, setAuditAction] = useState('all');
@@ -70,6 +73,15 @@ export default function SettingsPage() {
     if (res && !res.cancelled) {
       toast(res.message, 'ok');
       void auditRes.reload();
+    }
+  };
+
+  const syncNow = async () => {
+    const res = await run(() => api.rpc('sync.now'));
+    if (res) {
+      if (res.state === 'ok') toast('Sync finished.', 'ok');
+      else toast(res.last_error || `Sync state: ${res.state}`, res.state === 'offline' ? 'info' : 'error');
+      void syncRes.reload();
     }
   };
 
@@ -316,6 +328,22 @@ export default function SettingsPage() {
             )}
           </Card>}
         </div>
+      )}
+
+      {canSync && (
+        <Card>
+          <div className="card-head">
+            <div><div className="card-title"><Cloud size={17} /> Online sync</div><div className="card-sub">Send your changes to the cloud and get changes from other devices.</div></div>
+            <Button variant="ghost" loading={busy} onClick={() => void syncNow()}><Cloud size={15} /> Sync now</Button>
+          </div>
+          {sync && (
+            <div className="row wrap" style={{ gap: 8 }}>
+              <span className="muted small">State</span>
+              <Pill tone={sync.state === 'ok' ? 'ok' : sync.state === 'error' ? 'danger' : sync.state === 'disabled' ? '' : 'warn'}>{sync.state}</Pill>
+              {sync.last_error && sync.state !== 'ok' && <span className="muted small">{sync.last_error}</span>}
+            </div>
+          )}
+        </Card>
       )}
 
       <Card>

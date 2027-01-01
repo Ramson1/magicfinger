@@ -15,6 +15,7 @@
 import { SYNCED_TABLES, isSyncedSettingKey, nowIso, type SyncedTable } from '@magicfinger/core';
 import { outbox, type Db } from './db';
 import { bumpAfter, isoOf, maxIso, mergeRow, sameRow, timeMs, type SyncRow } from './merge';
+import { uniqueLocalRow } from './sync';
 
 export const TRANSFER_FORMAT = 'magicfinger-transfer';
 export const TRANSFER_VERSION = 1;
@@ -119,12 +120,14 @@ export function importTransferBundle(db: Db, bundle: TransferBundle): TransferIm
         if (!id) continue;
         if (table === 'settings' && !isSyncedSettingKey(id)) continue;
         rows++;
-        const incoming: SyncRow = {};
+        const incomingRaw: SyncRow = {};
         for (const [key, value] of Object.entries(raw as SyncRow)) {
-          if (localCols.has(key)) incoming[key] = valueForSql(key, value);
+          if (localCols.has(key)) incomingRaw[key] = valueForSql(key, value);
         }
-        incoming.id = id;
-        if (!incoming.updated_at) incoming.updated_at = nowIso();
+        incomingRaw.id = id;
+        if (!incomingRaw.updated_at) incomingRaw.updated_at = nowIso();
+        // Keep local unique columns valid (username, customer code, receipt number).
+        const incoming = uniqueLocalRow(db, table, incomingRaw);
 
         const local = db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as SyncRow | undefined;
         if (!local) {
@@ -138,10 +141,9 @@ export function importTransferBundle(db: Db, bundle: TransferBundle): TransferIm
         }
 
         const prev = local as SyncRow;
-        const merged = mergeRow(table, prev, incoming);
+        const merged = uniqueLocalRow(db, table, { ...mergeRow(table, prev, incoming), id });
         // Quantity of an existing stock item comes from the merged movement ledger.
         if (table === 'inventory_items') merged.qty = prev.qty;
-        merged.id = id;
         if (sameRow(table, merged, prev)) continue;
 
         // Imported copy adds changes: make it newer than both copies so it travels onward.

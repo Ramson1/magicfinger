@@ -195,7 +195,12 @@ function Shell() {
     void api.rpc('auth.logout').finally(() => { setSession(null); setPage('dashboard'); });
   }, []);
 
-  const pageAllowed = useCallback((i: NavItem, role: Role) => (!i.devOnly || role === 'dev') && (!i.perm || can(role, i.perm)), []);
+  // Expired license: a client account sees only the License page. The developer account is never locked.
+  const licenseRestricted = license?.state === 'expired' && session?.role !== 'dev';
+  const pageAllowed = useCallback((i: NavItem, role: Role) => {
+    if (licenseRestricted) return i.key === 'license' && can(role, 'license.manage');
+    return (!i.devOnly || role === 'dev') && (!i.perm || can(role, i.perm));
+  }, [licenseRestricted]);
 
   const allowedPages = useMemo(() => {
     if (!session) return [] as PageKey[];
@@ -225,9 +230,10 @@ function Shell() {
     return <div className="gate-screen"><div className="muted">Preparing your restaurant…</div></div>;
   }
 
-  // Locked: only the lock screen works until a valid renewal code is entered.
-  if (license.state === 'expired') {
-    if (!session && signingIn) {
+  // Expired license: the developer account keeps full access. A signed-in client account that can
+  // manage the license gets the app with only the License page. Other staff see the lock screen.
+  if (license.state === 'expired' && !session) {
+    if (signingIn) {
       return <Login notice="Sign in as administrator to renew online, or enter a renewal code on the lock screen." onLogin={(s) => { setSession(s); setSigningIn(false); void api.rpc('sync.status').then(setSync).catch(() => {}); }} onBack={() => setSigningIn(false)} />;
     }
     return (
@@ -235,6 +241,18 @@ function Shell() {
         license={license}
         session={session}
         onUnlocked={async () => { await refreshLicense(); if (!session) { /* keep login flow */ } }}
+        onSignIn={() => setSigningIn(true)}
+        onSignedOut={() => setSession(null)}
+      />
+    );
+  }
+
+  if (license.state === 'expired' && session && session.role !== 'dev' && !can(session.role, 'license.manage')) {
+    return (
+      <LockScreen
+        license={license}
+        session={session}
+        onUnlocked={async () => { await refreshLicense(); }}
         onSignIn={() => setSigningIn(true)}
         onSignedOut={() => setSession(null)}
       />
@@ -330,7 +348,7 @@ function Shell() {
                 <LogOut size={15} />
               </button>
             </div>
-            <BrandCredit style={{ alignSelf: 'center', marginTop: 2 }} />
+            <BrandCredit stacked style={{ marginTop: 2 }} />
           </div>
         </aside>
 
@@ -349,6 +367,11 @@ function Shell() {
               <div className="banner warn" style={{ padding: '6px 14px' }}>
                 <KeyRound size={15} /> Subscription ends in {license.daysLeft} day{license.daysLeft === 1 ? '' : 's'}.
                 {can(session.role, 'license.manage') && <Button size="sm" variant="primary" onClick={() => navigate('license')}>Renew</Button>}
+              </div>
+            )}
+            {license.state === 'expired' && licenseRestricted && (
+              <div className="banner danger" style={{ padding: '6px 14px' }}>
+                <KeyRound size={15} /> Subscription expired. Renew in License to unlock all devices.
               </div>
             )}
           </div>

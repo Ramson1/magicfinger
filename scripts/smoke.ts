@@ -382,7 +382,8 @@ async function main(): Promise<void> {
 
     // --- Admin and manager are the same person: same rights ---
     check('admin and manager have the same permissions', JSON.stringify(permissionsFor('admin').slice().sort()) === JSON.stringify(permissionsFor('manager').slice().sort()));
-    check('only the developer has sync.manage', !can('admin', 'sync.manage') && !can('manager', 'sync.manage') && can('dev', 'sync.manage'));
+    check('developer, admin and manager have sync.manage', can('dev', 'sync.manage') && can('admin', 'sync.manage') && can('manager', 'sync.manage'));
+    check('staff roles do not have sync.manage', !can('cashier', 'sync.manage') && !can('waiter', 'sync.manage') && !can('kitchen', 'sync.manage'));
     const adminProduct = { id: jollof.id, name: jollof.name, categoryId: jollof.category_id, sku: jollof.sku, price: jollof.price, cost: jollof.cost, sizes: JSON.parse(jollof.sizes_json), image: jollof.image, available: Boolean(jollof.available), isSpecial: Boolean(jollof.is_special), specialPrice: jollof.special_price, stockItemId: jollof.stock_item_id };
     eq('admin can edit menu items', (await rpc.call('catalog.saveProduct', adminProduct)).name, 'Jollof Rice');
     eq('admin can edit customer information', (await rpc.call('customers.save', { id: ada.id, name: 'Ada Obi', phone: '08030000001' })).name, 'Ada Obi');

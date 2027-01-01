@@ -61,7 +61,7 @@ interface ToolProps {
   onBack: () => void;
 }
 
-export default function DesktopToolsScreen({ staff, lan }: { staff: { id: string; name: string; role: string }; lan: LanStatus }) {
+export default function DesktopToolsScreen({ staff, lan, lockedToLicense = false }: { staff: { id: string; name: string; role: string }; lan: LanStatus; lockedToLicense?: boolean }) {
   const { theme: t } = useTheme();
   const styles = useMemo(() => makeStyles(t), [t]);
   const [view, setView] = useState('');
@@ -89,6 +89,19 @@ export default function DesktopToolsScreen({ staff, lan }: { staff: { id: string
 
   if (!canUse) {
     return <View style={styles.center}><Text style={styles.muted}>This account role does not have desktop tools.</Text></View>;
+  }
+
+  if (lockedToLicense) {
+    return (
+      <View style={{ flex: 1 }}>
+        <View style={styles.subHead}>
+          <View style={{ width: 62 }} />
+          <Text style={styles.subTitle}>License</Text>
+          <View style={{ width: 62 }} />
+        </View>
+        <LicenseTool staff={staff} lan={lan} onBack={() => {}} />
+      </View>
+    );
   }
 
   if (!view) {

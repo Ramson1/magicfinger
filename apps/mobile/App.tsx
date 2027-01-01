@@ -318,7 +318,11 @@ function AppInner() {
 
   const ctx = { theme: t, mode, setMode };
 
-  if (licenseExpired) {
+  // Expired license: the developer keeps full access. Admin and manager see only the License page. Other staff are locked out.
+  const licenseLocked = licenseExpired && staff?.role !== 'dev';
+  const licenseAdminOnly = licenseLocked && (staff?.role === 'admin' || staff?.role === 'manager');
+
+  if (licenseLocked && !licenseAdminOnly) {
     return (
       <ThemeContext.Provider value={ctx}>
         <View style={[styles.root, safeStyle]}>
@@ -344,6 +348,7 @@ function AppInner() {
       <ThemeContext.Provider value={ctx}>
         <View style={[styles.root, safeStyle]}>
           <StatusBar style={t.statusBar} />
+          <View style={styles.brandBar}><View style={[styles.brandBarSeg, { backgroundColor: t.pepper }]} /><View style={[styles.brandBarSeg, { backgroundColor: t.yellow }]} /></View>
           <ScrollView contentContainerStyle={styles.loginWrap} keyboardShouldPersistTaps="handled">
             {devOpen ? (
               <>
@@ -484,12 +489,40 @@ function AppInner() {
     );
   }
 
+  if (licenseAdminOnly && staff) {
+    return (
+      <ThemeContext.Provider value={ctx}>
+        <View style={[styles.root, safeStyle]}>
+          <StatusBar style={t.statusBar} />
+          <View style={styles.brandBar}><View style={[styles.brandBarSeg, { backgroundColor: t.pepper }]} /><View style={[styles.brandBarSeg, { backgroundColor: t.yellow }]} /></View>
+          <View style={styles.header}>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.headerTitle}>License</Text>
+              <Text style={styles.headerSub}>{staff.name} · {roleLabel(staff.role)}</Text>
+            </View>
+            <Pressable onPress={signOut} style={styles.showPinBtn} accessibilityLabel="Sign out">
+              <Text style={styles.showPinText}>Sign out</Text>
+            </Pressable>
+          </View>
+          <View style={styles.expiredBanner}>
+            <Text style={styles.expiredBannerText}>Subscription expired. Renew in License to unlock all devices.</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <DesktopToolsScreen staff={{ id: staff.id, name: staff.name, role: staff.role }} lan={lan} lockedToLicense />
+          </View>
+          <BrandCredit compact />
+        </View>
+      </ThemeContext.Provider>
+    );
+  }
+
   const isOwner = TOOLS_ROLES.includes(staff.role);
 
   return (
     <ThemeContext.Provider value={ctx}>
       <View style={[styles.root, safeStyle]}>
         <StatusBar style={t.statusBar} />
+        <View style={styles.brandBar}><View style={[styles.brandBarSeg, { backgroundColor: t.pepper }]} /><View style={[styles.brandBarSeg, { backgroundColor: t.yellow }]} /></View>
         <View style={styles.header}>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.headerTitle}>{TAB_TITLE[tab]}</Text>
@@ -540,16 +573,20 @@ export default function App() {
 function makeStyles(theme: AppTheme) {
   return StyleSheet.create({
     root: { flex: 1, backgroundColor: theme.bg },
+    brandBar: { flexDirection: 'row', height: 4, marginBottom: 2 },
+    brandBarSeg: { flex: 1 },
     loginWrap: { flexGrow: 1, justifyContent: 'center', padding: 24 },
     lockWrap: { flex: 1, justifyContent: 'center', padding: 24 },
-    logo: { width: 156, height: 110, alignSelf: 'center', marginBottom: 6, backgroundColor: 'rgba(255,255,255,0.92)', borderRadius: 22, padding: 6 },
+    expiredBanner: { backgroundColor: `${theme.danger}18`, borderColor: `${theme.danger}55`, borderWidth: 1, borderRadius: 12, marginHorizontal: 14, marginVertical: 8, padding: 10 },
+    expiredBannerText: { color: theme.danger, fontSize: 12.5, fontWeight: '700', textAlign: 'center' },
+    logo: { width: 156, height: 110, alignSelf: 'center', marginBottom: 8, backgroundColor: 'rgba(255,255,255,0.94)', borderRadius: 26, padding: 6, borderWidth: 2, borderColor: theme.yellow },
     title: { fontSize: 24, fontWeight: '800', color: theme.ink, textAlign: 'center', letterSpacing: -0.5 },
     subtitle: { fontSize: 13, color: theme.ink3, textAlign: 'center', marginTop: 4, marginBottom: 20 },
-    glassCard: { backgroundColor: theme.glassStrong, borderRadius: theme.radius, padding: 18, borderWidth: 1, borderColor: theme.border, shadowColor: theme.shadow, shadowOpacity: 0.18, shadowRadius: 24, shadowOffset: { width: 0, height: 12 }, elevation: 6, marginBottom: 12 },
+    glassCard: { backgroundColor: theme.glassStrong, borderRadius: theme.radius, padding: 18, borderWidth: 1, borderColor: theme.border, shadowColor: theme.pepper, shadowOpacity: 0.16, shadowRadius: 24, shadowOffset: { width: 0, height: 12 }, elevation: 6, marginBottom: 12 },
     cardLabel: { fontSize: 12, fontWeight: '800', color: theme.ink2, marginBottom: 8, letterSpacing: 0.3 },
     profile: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: theme.radiusSm, backgroundColor: theme.surface, marginBottom: 8, borderWidth: 1, borderColor: 'transparent' },
     profileOn: { borderColor: theme.accent, backgroundColor: theme.surfaceOn },
-    avatar: { width: 34, height: 34, borderRadius: 12, backgroundColor: theme.mint, alignItems: 'center', justifyContent: 'center' },
+    avatar: { width: 34, height: 34, borderRadius: 12, backgroundColor: theme.accent, alignItems: 'center', justifyContent: 'center' },
     avatarText: { color: '#fff', fontWeight: '800' },
     profileName: { fontWeight: '700', color: theme.ink },
     profileRole: { fontSize: 12, color: theme.ink3 },
@@ -562,7 +599,7 @@ function makeStyles(theme: AppTheme) {
     dropdown: { marginTop: 8, gap: 0 },
     noMatch: { fontSize: 12.5, color: theme.ink3, paddingVertical: 10, textAlign: 'center' },
     error: { color: theme.danger, marginTop: 8, fontSize: 12.5, textAlign: 'center' },
-    primaryBtn: { marginTop: 12, backgroundColor: theme.accent, borderRadius: theme.pill, paddingVertical: 14, alignItems: 'center' },
+    primaryBtn: { marginTop: 12, backgroundColor: theme.accent, borderRadius: theme.pill, paddingVertical: 14, alignItems: 'center', shadowColor: theme.pepper, shadowOpacity: 0.35, shadowRadius: 14, shadowOffset: { width: 0, height: 8 }, elevation: 5 },
     primaryBtnText: { color: theme.onAccent, fontWeight: '800', fontSize: 15 },
     hint: { fontSize: 11.5, color: theme.ink3, textAlign: 'center', marginTop: 12, lineHeight: 16 },
     backBtn: { marginTop: 10, paddingVertical: 10, alignItems: 'center', borderRadius: theme.pill, backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.border },
@@ -572,18 +609,18 @@ function makeStyles(theme: AppTheme) {
     themeRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 16 },
     themeLabel: { fontSize: 12, color: theme.ink3, marginRight: 4 },
     themeChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: theme.pill, backgroundColor: theme.glass, borderWidth: 1, borderColor: theme.border },
-    themeChipOn: { backgroundColor: 'rgba(244,167,50,0.24)', borderColor: 'rgba(244,167,50,0.55)' },
+    themeChipOn: { backgroundColor: theme.yellow, borderColor: theme.yellow2 },
     themeChipText: { fontSize: 12, fontWeight: '700', color: theme.ink3 },
-    themeChipTextOn: { color: theme.ink },
-    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingTop: 8, paddingBottom: 10 },
-    headerLogo: { width: 76, height: 46, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.92)', padding: 3 },
-    headerTitle: { fontSize: 22, fontWeight: '800', color: theme.ink, letterSpacing: -0.4 },
+    themeChipTextOn: { color: theme.onYellow },
+    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingTop: 10, paddingBottom: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.inputBorder },
+    headerLogo: { width: 76, height: 46, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.94)', padding: 3, borderWidth: 1.5, borderColor: theme.yellow },
+    headerTitle: { fontSize: 23, fontWeight: '800', color: theme.ink, letterSpacing: -0.5 },
     headerSub: { fontSize: 12, color: theme.ink3, marginTop: 2 },
     signOutBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: theme.pill, backgroundColor: theme.glass, borderWidth: 1, borderColor: theme.border },
     signOutText: { fontWeight: '700', color: theme.ink2, fontSize: 12.5 },
-    tabBar: { flexDirection: 'row', margin: 14, padding: 4, borderRadius: theme.pill, backgroundColor: theme.glass, borderWidth: 1, borderColor: theme.border, gap: 4 },
+    tabBar: { flexDirection: 'row', margin: 14, padding: 4, borderRadius: theme.pill, backgroundColor: theme.glass, borderWidth: 1, borderColor: theme.border, gap: 4, shadowColor: theme.shadow, shadowOpacity: 0.12, shadowRadius: 12, shadowOffset: { width: 0, height: 6 }, elevation: 4 },
     tab: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: theme.pill },
-    tabOn: { backgroundColor: theme.tabOnBg, shadowColor: theme.shadow, shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+    tabOn: { backgroundColor: theme.tabOnBg, shadowColor: theme.pepper, shadowOpacity: 0.2, shadowRadius: 8, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
     tabText: { fontWeight: '700', color: theme.ink3, fontSize: 11 },
     tabTextOn: { color: theme.accent },
   });

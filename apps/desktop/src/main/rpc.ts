@@ -795,7 +795,13 @@ export class RpcServer {
         const [dStart, dEnd] = dayRange(todayKey(), todayKey());
         const dayCount = this.one<{ c: number }>('SELECT COUNT(*) AS c FROM sales WHERE created_at BETWEEN ? AND ?', dStart, dEnd)!.c;
         const ymd = todayKey().replace(/-/g, '').slice(2);
-        const receiptNo = `MF-${ymd}-${String(dayCount + 1).padStart(4, '0')}`;
+        // Skip numbers already used locally (for example by a sale pulled from another device).
+        let seq = dayCount + 1;
+        let receiptNo = `MF-${ymd}-${String(seq).padStart(4, '0')}`;
+        while (this.one<{ id: string }>('SELECT id FROM sales WHERE receipt_no = ? LIMIT 1', receiptNo)) {
+          seq += 1;
+          receiptNo = `MF-${ymd}-${String(seq).padStart(4, '0')}`;
+        }
 
         const saleId = genId();
         const sale: SaleRow = {

@@ -1,4 +1,5 @@
 // Dev: vite dev server for renderer + esbuild watch for main/preload + electron.
+// Electron restarts by itself when the main or preload bundle is rebuilt.
 import { context } from 'esbuild';
 import { createServer } from 'vite';
 import { spawn } from 'node:child_process';
@@ -12,24 +13,63 @@ const shared = {
   external: ['electron', '@supabase/supabase-js'],
 };
 
-const mainCtx = await context({ ...shared, entryPoints: [resolve(root, 'src/main/index.ts')], outfile: resolve(root, 'out/main/index.cjs') });
-const preloadCtx = await context({ ...shared, entryPoints: [resolve(root, 'src/preload/index.ts')], outfile: resolve(root, 'out/preload/index.cjs') });
+let serverUrl = '';
+let child = null;
+let restartTimer = null;
+let restarting = false;
+
+function startElectron() {
+  child = spawn(electronPath, ['.'], {
+    cwd: root,
+    stdio: 'inherit',
+    env: { ...process.env, MF_DEV_URL: serverUrl },
+  });
+  child.on('close', async (code) => {
+    // Closing the app window stops this dev command.
+    if (restarting) return;
+    await server.close();
+    await mainCtx.dispose();
+    await preloadCtx.dispose();
+    process.exit(code ?? 0);
+  });
+}
+
+function restartElectron() {
+  if (!serverUrl || !child) return;
+  clearTimeout(restartTimer);
+  restartTimer = setTimeout(() => {
+    if (restarting || !child) return;
+    restarting = true;
+    const old = child;
+    old.once('close', () => {
+      restarting = false;
+      startElectron();
+    });
+    old.kill();
+  }, 300);
+}
+
+const reloadPlugin = {
+  name: 'restart-electron',
+  setup(build) {
+    build.onEnd((result) => {
+      if (result.errors.length === 0) restartElectron();
+    });
+  },
+};
+
+const mainCtx = await context({
+  ...shared, plugins: [reloadPlugin], entryPoints: [resolve(root, 'src/main/index.ts')], outfile: resolve(root, 'out/main/index.cjs'),
+});
+const preloadCtx = await context({
+  ...shared, plugins: [reloadPlugin], entryPoints: [resolve(root, 'src/preload/index.ts')], outfile: resolve(root, 'out/preload/index.cjs'),
+});
 await mainCtx.watch();
 await preloadCtx.watch();
 
 const server = await createServer({ configFile: resolve(root, 'vite.config.ts') });
 await server.listen();
-const url = server.resolvedUrls?.local?.[0] ?? 'http://localhost:5199/';
-console.log('Renderer dev server:', url);
+serverUrl = server.resolvedUrls?.local?.[0] ?? 'http://localhost:5199/';
+console.log('Renderer dev server:', serverUrl);
 
-const child = spawn(electronPath, ['.'], {
-  cwd: root,
-  stdio: 'inherit',
-  env: { ...process.env, MF_DEV_URL: url },
-});
-child.on('close', async (code) => {
-  await server.close();
-  await mainCtx.dispose();
-  await preloadCtx.dispose();
-  process.exit(code ?? 0);
-});
+startElectron();

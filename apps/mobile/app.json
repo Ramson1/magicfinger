@@ -24,7 +24,6 @@
     },
     "android": {
       "package": "com.magicfinger.staff",
-      "usesCleartextTraffic": true,
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#ffffff"
@@ -34,6 +33,16 @@
       "eas": {
         "projectId": "9ab964da-c2a3-4e75-ac61-a18291def935"
       }
-    }
+    },
+    "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
+        }
+      ]
+    ]
   }
 }
