@@ -74,7 +74,7 @@ async function main(): Promise<void> {
   const license = new LicenseManager(db, dir, null, () => {});
   license.ensureTrial();
   const stubSync = {} as SyncWorker;
-  const publishedKots: Array<{ id: string; status: string }> = [];
+  const publishedKots: Array<{ id: string; status: string; section: string }> = [];
   const publishedItems: Array<{ id: string; qty: number }> = [];
   const publishedMovements: Array<{ id: string; item_id: string; type: string }> = [];
   let lanPeers: Array<{ deviceId: string; deviceName: string; userName: string; role: string }> = [];
@@ -90,7 +90,7 @@ async function main(): Promise<void> {
     lanChat: () => ({
       peers: () => lanPeers,
       publish: () => {},
-      publishKot: (row) => { publishedKots.push({ id: row.id, status: row.status }); },
+      publishKot: (row) => { publishedKots.push({ id: row.id, status: row.status, section: row.section }); },
       publishInventoryItem: (row) => { publishedItems.push({ id: row.id, qty: row.qty }); },
       publishInventoryMovement: (row) => { publishedMovements.push({ id: row.id, item_id: row.item_id, type: row.type }); },
       publishShift: () => {},
@@ -156,6 +156,12 @@ async function main(): Promise<void> {
     eq('KOT section is Main Kitchen', sale1.kot?.section, 'Main Kitchen');
     check('KOT table name captured', sale1.kot?.table_name === t1.name);
     check('new KOT is published to Wi-Fi peers', publishedKots.some((k) => k.id === sale1.kot!.id && k.status === 'pending'));
+    const barTicket = sale1.kots.find((k) => k.section === 'Bar');
+    const barItems = barTicket ? JSON.parse(barTicket.items_json) as Array<{ name: string; qty: number }> : [];
+    check('sale returns one kitchen ticket and one bar ticket', sale1.kots.length === 2, String(sale1.kots.length));
+    check('bar ticket has only the drink item with qty 2', Boolean(barTicket && barItems.length === 1 && barItems[0].name.includes('Bottled Water') && barItems[0].qty === 2));
+    check('bar ticket has the table name and Bar section', barTicket?.table_name === t1.name && barTicket?.section === 'Bar');
+    check('new bar ticket is published to Wi-Fi peers', Boolean(barTicket && publishedKots.some((k) => k.id === barTicket.id && k.status === 'pending' && k.section === 'Bar')));
     const tableAfter = (await rpc.call('tables.list', undefined)).find((t) => t.id === t1.id)!;
     eq('table is free after payment', tableAfter.status, 'available');
     const inv = await rpc.call('inventory.list', undefined);

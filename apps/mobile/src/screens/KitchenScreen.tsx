@@ -28,6 +28,7 @@ export default function KitchenScreen() {
   const [source, setSource] = useState<'cloud' | 'demo'>('demo');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [department, setDepartment] = useState<'kitchen' | 'bar'>('kitchen');
 
   const load = useCallback(async () => {
     try {
@@ -57,15 +58,27 @@ export default function KitchenScreen() {
     return <View style={styles.center}><ActivityIndicator color={t.accent} /><Text style={styles.muted}>Loading kitchen tickets…</Text></View>;
   }
 
-  const active = tickets.filter((x) => x.status !== 'served');
+  const isBar = (section: string) => section.split('+').map((x) => x.trim()).includes('Bar');
+  const scoped = tickets.filter((x) => (department === 'bar' ? isBar(x.section) : !isBar(x.section)));
+  const active = scoped.filter((x) => x.status !== 'served');
+  const kitchenActive = tickets.filter((x) => !isBar(x.section) && x.status !== 'served').length;
+  const barActive = tickets.filter((x) => isBar(x.section) && x.status !== 'served').length;
 
   return (
     <ScrollView
       contentContainerStyle={styles.wrap}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} tintColor={t.accent} />}
     >
+      <View style={styles.tabs}>
+        <Pressable style={[styles.tab, department === 'kitchen' && styles.tabOn]} onPress={() => setDepartment('kitchen')}>
+          <Text style={[styles.tabText, department === 'kitchen' && styles.tabTextOn]}>Kitchen ({kitchenActive})</Text>
+        </Pressable>
+        <Pressable style={[styles.tab, department === 'bar' && styles.tabOn]} onPress={() => setDepartment('bar')}>
+          <Text style={[styles.tabText, department === 'bar' && styles.tabTextOn]}>Bar ({barActive})</Text>
+        </Pressable>
+      </View>
       <Text style={styles.source}>{source === 'cloud' ? 'Synced · saved on this phone' : 'Offline sample tickets · stored on this device'} · {active.length} active</Text>
-      {active.length === 0 && <View style={styles.empty}><Text style={styles.emptyTitle}>All clear</Text><Text style={styles.muted}>New kitchen tickets will show up here automatically.</Text></View>}
+      {active.length === 0 && <View style={styles.empty}><Text style={styles.emptyTitle}>All clear</Text><Text style={styles.muted}>New {department === 'bar' ? 'bar' : 'kitchen'} tickets will show up here automatically.</Text></View>}
       {active.map((ticket) => {
         const mins = Math.max(0, Math.floor((Date.now() - new Date(ticket.created_at).getTime()) / 60000));
         const tone = toneOf(ticket.status, t);
@@ -100,6 +113,11 @@ function makeStyles(theme: AppTheme) {
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 },
     muted: { color: theme.ink3, fontSize: 12.5, textAlign: 'center' },
     wrap: { paddingHorizontal: 14, paddingBottom: 24, gap: 10 },
+    tabs: { flexDirection: 'row', gap: 8, marginBottom: 2 },
+    tab: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: theme.pill, backgroundColor: theme.glassStrong, borderWidth: 1, borderColor: theme.border },
+    tabOn: { backgroundColor: theme.accent, borderColor: theme.accent },
+    tabText: { fontSize: 13, fontWeight: '800', color: theme.ink2 },
+    tabTextOn: { color: theme.onAccent },
     source: { fontSize: 11.5, color: theme.ink3, marginBottom: 2 },
     empty: { alignItems: 'center', paddingVertical: 40, gap: 4 },
     emptyTitle: { fontWeight: '800', color: theme.ink2, fontSize: 15 },

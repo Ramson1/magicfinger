@@ -25,9 +25,10 @@ function localDay(iso: string): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-export default function Kitchen() {
+export default function Kitchen({ department = 'kitchen' }: { department?: 'kitchen' | 'bar' }) {
   const { session } = useApp();
   const toast = useToast();
+  const isBarPage = department === 'bar';
   const { data, reload } = useLoad(() => api.rpc('kot.list'), []);
   const [, setTick] = useState(0);
   const [cancelId, setCancelId] = useState<string | null>(null);
@@ -38,7 +39,12 @@ export default function Kitchen() {
   const [staff, setStaff] = useState('all');
   const [status, setStatus] = useState<'all' | KotStatus>('all');
   const canManage = can(session.role, 'kot.manage');
-  const list = data ?? [];
+  const allList = data ?? [];
+  // One sale makes one ticket per department. Bar tickets have section 'Bar'.
+  const list = allList.filter((k) => {
+    const bar = k.section.split('+').map((x) => x.trim()).includes('Bar');
+    return isBarPage ? bar : !bar;
+  });
 
   useEffect(() => {
     // New tickets from the cashier and status changes from other devices arrive at once.
@@ -92,8 +98,8 @@ export default function Kitchen() {
   return (
     <div className="stack">
       <PageHeader
-        title="Kitchen Orders"
-        subtitle={`${list.filter((k) => k.status === 'pending' || k.status === 'preparing').length} ticket(s) in the kitchen now. New orders from the cashier appear here at once on this Wi-Fi network.`}
+        title={isBarPage ? 'Bar Orders' : 'Kitchen Orders'}
+        subtitle={`${list.filter((k) => k.status === 'pending' || k.status === 'preparing').length} ticket(s) in the ${isBarPage ? 'bar' : 'kitchen'} now. ${isBarPage ? 'Drinks from each sale appear here with the table that needs them.' : 'Food from each sale appears here with the table that needs it.'}`}
         actions={<Button variant="ghost" onClick={() => void reload()}>Refresh</Button>}
       />
       {!canManage && <div className="banner info">You can view tickets. Kitchen staff, managers and the admin can change ticket status.</div>}
@@ -180,7 +186,7 @@ export default function Kitchen() {
       </div>
 
       {list.length === 0 && (
-        <div className="card"><EmptyState title="No kitchen tickets yet" hint="Tickets appear here automatically when a sale with kitchen items is completed." /></div>
+        <div className="card"><EmptyState title={isBarPage ? 'No bar tickets yet' : 'No kitchen tickets yet'} hint={`Tickets appear here automatically when a sale with ${isBarPage ? 'drinks' : 'food items'} is completed.`} /></div>
       )}
       {list.length > 0 && filteredList.length === 0 && (
         <div className="card"><EmptyState title="No tickets match your search" hint="Change the search text or clear the filters." /></div>
@@ -188,7 +194,7 @@ export default function Kitchen() {
 
       <PinDialog
         open={Boolean(cancelId)}
-        title="Cancel kitchen ticket"
+        title={isBarPage ? 'Cancel bar ticket' : 'Cancel kitchen ticket'}
         onClose={() => setCancelId(null)}
         onSubmit={async (pin) => {
           try {
@@ -203,7 +209,7 @@ export default function Kitchen() {
       {printTicket && createPortal(
         <div className="print-area">
           <div className="receipt-paper" style={{ maxWidth: 320, margin: '0 auto' }}>
-            <h3>KITCHEN ORDER</h3>
+            <h3>{isBarPage ? 'BAR ORDER' : 'KITCHEN ORDER'}</h3>
             <div className="center">{printTicket.table_name ?? 'Takeaway / Delivery'} · {printTicket.section}</div>
             <div className="center">{fmtTime(printTicket.created_at)} · #{printTicket.id.slice(0, 5).toUpperCase()}</div>
             <div className="dash" />

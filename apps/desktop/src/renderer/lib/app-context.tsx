@@ -4,7 +4,7 @@ import type { LicenseStatus } from '@magicfinger/core/license';
 import type { SessionUser } from '../../shared/types';
 
 export type PageKey =
-  | 'dashboard' | 'pos' | 'kitchen' | 'tables' | 'customers' | 'menu'
+  | 'dashboard' | 'pos' | 'kitchen' | 'bar' | 'tables' | 'customers' | 'menu'
   | 'inventory' | 'expenses' | 'reports' | 'shifts' | 'chat' | 'staff' | 'settings' | 'license' | 'developer'
   | 'sales';
 

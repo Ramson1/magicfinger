@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Armchair, Boxes, CalendarClock, ChefHat, Cloud, CloudOff, Code2, KeyRound, LayoutDashboard, LogOut, MessageCircle, Monitor, Moon, PanelLeftClose,
-  PanelLeftOpen, Receipt, Settings, ShieldCheck, ShoppingCart, Sun, TrendingUp, Users, Utensils, Wallet, WifiOff, type LucideIcon,
+  PanelLeftOpen, Receipt, Settings, ShieldCheck, ShoppingCart, Sun, TrendingUp, Users, Utensils, Wallet, WifiOff, Wine, type LucideIcon,
 } from 'lucide-react';
 import { can, roleUsesArea, stockStatus, type Permission, type Role, type SyncStatus, type Settings as SettingsType, type ThemeMode } from '@magicfinger/core';
 import type { LicenseStatus } from '@magicfinger/core/license';
@@ -9,6 +9,7 @@ import { api } from './lib/api';
 import { AppContext, ROLE_AVATAR, type AppContextValue, type PageKey } from './lib/app-context';
 import { timeAgo } from './lib/format';
 import { applyTheme } from './lib/theme';
+import { notifyNewOrder } from './lib/notify';
 import { Button, ToastProvider } from './components/ui';
 import UpdateModal from './components/UpdateModal';
 import BrandCredit from './components/BrandCredit';
@@ -44,6 +45,7 @@ const NAV: NavGroup[] = [
       { key: 'pos', label: 'Point of Sale', icon: ShoppingCart, perm: 'pos.sell' },
       { key: 'sales', label: 'Sales & Receipts', icon: Receipt, perm: 'pos.sell' },
       { key: 'kitchen', label: 'Kitchen', icon: ChefHat, perm: 'kot.view' },
+      { key: 'bar', label: 'Bar Orders', icon: Wine, perm: 'kot.view' },
       { key: 'chat', label: 'Team Chat', icon: MessageCircle, perm: 'chat.use' },
       // Tables and Menu open for all roles. Staff without the manage right see them read-only.
       { key: 'tables', label: 'Tables', icon: Armchair },
@@ -79,7 +81,7 @@ const NAV: NavGroup[] = [
 ];
 
 const PAGE_TITLES: Record<PageKey, string> = {
-  dashboard: 'Overview', pos: 'Point of Sale', sales: 'Sales & Receipts', kitchen: 'Kitchen Orders', chat: 'Team Chat', tables: 'Tables',
+  dashboard: 'Overview', pos: 'Point of Sale', sales: 'Sales & Receipts', kitchen: 'Kitchen Orders', bar: 'Bar Orders', chat: 'Team Chat', tables: 'Tables',
   customers: 'Customers & Cashback', menu: 'Menu & Products', inventory: 'Inventory',
   expenses: 'Expenses', reports: 'Reports & Analytics', shifts: 'Staff Shifts & Attendance', staff: 'Staff & Devices', settings: 'Settings', license: 'License & Subscription',
   developer: 'Developer',
@@ -98,6 +100,7 @@ function Shell() {
   const [page, setPage] = useState<PageKey>('dashboard');
   const [sync, setSync] = useState<SyncStatus | null>(null);
   const [kotCount, setKotCount] = useState(0);
+  const [barCount, setBarCount] = useState(0);
   const [invAlerts, setInvAlerts] = useState(0);
   const [chatNew, setChatNew] = useState(false);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -112,13 +115,33 @@ function Shell() {
   });
   const sessionRef = useRef<SessionUser | null>(null);
   sessionRef.current = session;
+  const knownKots = useRef<Set<string> | null>(null);
 
-  const refreshKot = useCallback(async () => {
+  const refreshKot = useCallback(async (announce = false) => {
     const s = sessionRef.current;
     if (!s || !can(s.role, 'kot.view')) return;
     try {
       const list = await api.rpc('kot.list');
-      setKotCount(list.filter((k) => k.status === 'pending' || k.status === 'preparing').length);
+      const active = list.filter((k) => k.status === 'pending' || k.status === 'preparing');
+      setKotCount(active.filter((k) => k.section !== 'Bar').length);
+      setBarCount(active.filter((k) => k.section === 'Bar').length);
+      const known = knownKots.current;
+      if (known === null) {
+        knownKots.current = new Set(list.map((k) => k.id));
+      } else {
+        const fresh = list.filter((k) => !known.has(k.id));
+        for (const k of fresh) known.add(k.id);
+        if (announce) {
+          for (const k of fresh) {
+            let items: Array<{ name: string; qty: number; size?: string }> = [];
+            try { items = JSON.parse(k.items_json) as Array<{ name: string; qty: number; size?: string }>; } catch { /* ignore bad items */ }
+            const bar = k.section.split('+').map((x) => x.trim()).includes('Bar');
+            const where = k.table_name ?? 'Takeaway / Delivery';
+            const summary = items.map((i) => `${i.qty}× ${i.name}${i.size ? ` (${i.size})` : ''}`).join(', ');
+            void notifyNewOrder(`New ${bar ? 'Bar' : 'Kitchen'} order · ${where}`, `${k.section} · ${summary || 'New ticket'}`);
+          }
+        }
+      }
     } catch { /* license locked or offline */ }
   }, []);
 
@@ -152,16 +175,23 @@ function Shell() {
         if ((payload as { entity?: string } | null)?.entity === 'settings') {
           void api.rpc('settings.get').then(setSettings).catch(() => { /* ignore */ });
         }
-        void refreshKot(); void refreshInventoryAlerts();
+        void refreshKot(true); void refreshInventoryAlerts();
       }
-      else if (name === 'kot:changed') { void refreshKot(); void refreshInventoryAlerts(); }
+      else if (name === 'kot:changed') { void refreshKot(true); void refreshInventoryAlerts(); }
     });
     const timer = setInterval(async () => {
       if (!sessionRef.current) return;
       try { setSync(await api.rpc('sync.status')); } catch { /* ignore */ }
+      void refreshKot(true);
     }, 20_000);
     return () => { alive = false; off(); clearInterval(timer); };
   }, [refreshKot, refreshInventoryAlerts]);
+
+  // Start a fresh ticket watch after sign in, so old tickets do not alert.
+  useEffect(() => {
+    knownKots.current = null;
+    if (session) void refreshKot(false);
+  }, [session?.id, refreshKot]);
 
   const refreshSettings = useCallback(async () => { setSettings(await api.rpc('settings.get')); }, []);
 
@@ -305,6 +335,7 @@ function Shell() {
                   <Icon size={17} strokeWidth={2.1} />
                   <span className="nav-label">{item.label}</span>
                   {item.key === 'kitchen' && kotCount > 0 && <span className="count">{kotCount}</span>}
+                  {item.key === 'bar' && barCount > 0 && <span className="count">{barCount}</span>}
                   {item.key === 'chat' && chatNew && page !== 'chat' && <span className="count" title="New messages">•</span>}
                   {item.key === 'inventory' && invAlerts > 0 && <span className="count" title="Low stock alerts">{invAlerts}</span>}
                 </button>
@@ -379,7 +410,8 @@ function Shell() {
             {page === 'dashboard' && <Dashboard />}
             {page === 'pos' && <Pos />}
             {page === 'sales' && <Sales />}
-            {page === 'kitchen' && <Kitchen />}
+            {page === 'kitchen' && <Kitchen department="kitchen" />}
+            {page === 'bar' && <Kitchen department="bar" />}
             {page === 'chat' && <Chat />}
             {page === 'tables' && <Tables />}
             {page === 'customers' && <Customers />}

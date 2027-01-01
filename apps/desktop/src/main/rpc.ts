@@ -880,26 +880,34 @@ export class RpcServer {
           }
         });
 
-        // Kitchen order ticket (kitchen items only).
-        let kot: KotRow | null = null;
+        // Department tickets: Kitchen gets Main Kitchen + Grill items, Bar gets drink items.
+        // Each ticket carries the same table name, so each department sees the table that needs it.
+        const kots: KotRow[] = [];
         if (p.sendToKitchen !== false) {
-          const kitchenItems = priced.filter((l) => l.isKitchen);
-          if (kitchenItems.length > 0) {
-            const table = p.tableId ? this.one<TableRow>('SELECT * FROM restaurant_tables WHERE id = ?', p.tableId) : undefined;
-            const sections = [...new Set(kitchenItems.map((i) => i.section))];
-            const kotItems: KotItem[] = kitchenItems.map((i) => ({ name: i.name, qty: i.qty, size: i.size, section: i.section }));
-            kot = {
+          const table = p.tableId ? this.one<TableRow>('SELECT * FROM restaurant_tables WHERE id = ?', p.tableId) : undefined;
+          const groups = [
+            { bar: false, items: priced.filter((l) => l.isKitchen) },
+            { bar: true, items: priced.filter((l) => !l.isKitchen) },
+          ];
+          for (const group of groups) {
+            if (group.items.length === 0) continue;
+            const sections = [...new Set(group.items.map((i) => i.section))];
+            const kotItems: KotItem[] = group.items.map((i) => ({ name: i.name, qty: i.qty, size: i.size, section: i.section }));
+            const ticket: KotRow = {
               id: genId(), sale_id: saleId, table_id: p.tableId ?? null, table_name: table?.name ?? null,
-              section: sections.join(' + '), items_json: JSON.stringify(kotItems), status: 'pending',
+              section: group.bar ? 'Bar' : sections.join(' + '), items_json: JSON.stringify(kotItems), status: 'pending',
               created_at: now, updated_at: now, ready_at: null, served_at: null,
             };
             this.run(
               'INSERT INTO kot(id, sale_id, table_id, table_name, section, items_json, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-              kot.id, kot.sale_id, kot.table_id, kot.table_name, kot.section, kot.items_json, kot.status, now, now,
+              ticket.id, ticket.sale_id, ticket.table_id, ticket.table_name, ticket.section, ticket.items_json, ticket.status, now, now,
             );
-            this.queue('kot', kot.id);
+            this.queue('kot', ticket.id);
+            kots.push(ticket);
           }
         }
+        // Keep the first kitchen ticket in kot for old callers; bar-only orders fall back to the bar ticket.
+        const kot = kots.find((k) => k.section !== 'Bar') ?? kots[0] ?? null;
 
         if (p.tableId) this.setTableStatus(p.tableId, 'available', now);
         if (p.heldOrderId) {
@@ -915,15 +923,15 @@ export class RpcServer {
 
         audit(this.db, this.actor(), 'sale.create', 'sales', saleId, `${receiptNo} ${formatNaira(math.total)}${discountAuthorizedBy ? ` (discount approved by ${discountAuthorizedBy})` : ''}`);
         return {
-          sale, items, payments, customer: newCustomer, kot, change,
+          sale, items, payments, customer: newCustomer, kot, kots, change,
           cashbackEarned: math.cashbackEarned, cashbackRedeemed: math.redeemApplied, discountAuthorizedBy,
         };
       })();
 
-      if (result.kot) {
-        // Share the new kitchen ticket with other devices on the same Wi-Fi network.
-        this.ctx.lanChat().publishKot(result.kot);
-        this.ctx.emit('kot:changed', { id: result.kot.id });
+      for (const ticket of result.kots) {
+        // Share every new department ticket with other devices on the same Wi-Fi network.
+        this.ctx.lanChat().publishKot(ticket);
+        this.ctx.emit('kot:changed', { id: ticket.id });
       }
       this.ctx.emit('data:changed', { entity: 'sales' });
       return result;

@@ -531,6 +531,8 @@ export interface CheckoutResult {
   payments: SalePaymentRow[];
   customer: CustomerRow | null;
   kot: KotRow | null;
+  /** One ticket per department: Kitchen (Main Kitchen + Grill) and Bar. */
+  kots: KotRow[];
   change: number;
   cashbackEarned: number;
   cashbackRedeemed: number;
